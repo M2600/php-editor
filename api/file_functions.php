@@ -266,6 +266,26 @@ function shellEscape($str){
 }
 
 /**
+ * ユーザープログラムの実行・構文チェックに使うPHPコマンドのパスを取得
+ * 「php」「php-cgi」の参照先は、新しいPHPがパッケージ更新で入ると切り替わることがある。
+ * 公開URL（PHP-FPM）と違うバージョンで実行しないよう、このエディタを動かしているPHPと
+ * 同じバージョンのコマンド（例: /usr/bin/php-cgi8.4）を優先する。
+ * @param string $baseName コマンド名（"php" または "php-cgi"）
+ * @return string コマンドのパス（同じバージョンのものがない場合は $baseName のまま）
+ */
+function getPhpCommand($baseName){
+    $versionedCommand = PHP_BINDIR . '/' . $baseName . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+    if(is_executable($versionedCommand)){
+        return $versionedCommand;
+    }
+    logWarning("Versioned PHP command not found, falling back to default", [
+        'expected' => $versionedCommand,
+        'fallback' => $baseName
+    ]);
+    return $baseName;
+}
+
+/**
  * APIモード実行用の open_basedir オプション文字列を構築
  * webモード（nginx）の open_basedir=user-dir:.composer/:/tmp/ と同じ組み合わせに揃える。
  * さらに、ini で指定された auto_prepend_file/auto_append_file がユーザーディレクトリ外を
@@ -692,7 +712,7 @@ function fileObject($userPath){
 function phpSyntaxError($userPath){
     try{
         $serverPath = convertUserPath($userPath);
-        exec("php -l " . shellEscape($serverPath) . " 2>&1", $output, $return);
+        exec(getPhpCommand("php") . " -l " . shellEscape($serverPath) . " 2>&1", $output, $return);
         
         // サーバーパスをユーザーパスに変換してからHTMLエスケープ
         $output = sanitizeOutputPaths($output);
@@ -721,7 +741,7 @@ function phpRunError($userPath){
         // 実行するファイルのディレクトリに移動
         $fileDirectory = dirname($serverPath);
         chdir($fileDirectory);
-        $command = "php ";
+        $command = getPhpCommand("php") . " ";
         global $USER_SCRIPT_PHP_INI;
         if(file_exists($USER_SCRIPT_PHP_INI)){
             $command .= "-c " . shellEscape($USER_SCRIPT_PHP_INI) . " ";
@@ -775,7 +795,7 @@ function phpCgiRun($userPath, $printHttpHeaders=false, $GETParams=array()){
 
         $userRoot = getUserRoot();
         global $USER_SCRIPT_PHP_INI;
-        $command = "php-cgi ";
+        $command = getPhpCommand("php-cgi") . " ";
         if(!$printHttpHeaders){
             $command .= "-q ";
         }

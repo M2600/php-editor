@@ -18,6 +18,8 @@ if(!file_exists($LOG_DIR)){
 $FILE_ROOT = $userRoot . "/data/php_editor/sandbox/";
 // 履歴(git)の保存先。ユーザープログラムから読み書きできない場所に置く
 $HISTORY_ROOT = $userRoot . "/data/php_editor/history/";
+// ダウンロード用のzipなどを作る場所。/tmp はユーザープログラムから読めるため使わない
+$DOWNLOAD_WORK_ROOT = $userRoot . "/data/php_editor/download_tmp/";
 $USER_SCRIPT_PHP_INI = $userRoot . "/data/php_editor/sandbox/php.ini";
 //error_log($FILE_ROOT);
 
@@ -67,8 +69,8 @@ function isPathInUserRoot($path, $userRoot){
     }
     
     // パスがユーザールート配下にあるかチェック
-    // strpos() === 0 は「文字列が指定した文字列で始まる」という意味
-    $isInside = strpos($realPath, $realUserRoot) === 0;
+    // 末尾に / を付けて比べる（付けないと、s1 の利用者が s10 のフォルダも読めてしまう）
+    $isInside = str_starts_with($realPath . '/', $realUserRoot . '/');
     
     if(!$isInside){
         logWarning("Path traversal attempt detected", [
@@ -590,11 +592,6 @@ function uploadFile($userPath, $fileInfo){
         exit();
     }
 }
-
-function downloadFile($userPath){
-
-}
-
 
 // delete file
 function deleteFile($userPath){

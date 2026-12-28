@@ -9,6 +9,7 @@ import { startSessionPulse } from './modules/core/pulse.js';
 import { showEditorBanner, showErrorToast, setBannerHost, delayedIndicator, slowNoticeText } from './modules/ui/loading.js';
 import { redirectToLogin } from './modules/utils/helpers.js';
 import { ExplorerAutoReload } from './modules/core/explorer-auto-reload.js';
+import { downloadItem } from './modules/core/file-download.js';
 import { createHistoryPanel } from './modules/core/history-panel.js';
 
 // UI modules
@@ -868,6 +869,21 @@ async function main(){
     explorer.setUploadClickAction((dir) => {
         console.log("re: upload: ", dir);
         fileUploadDialog(dir, editor, api, mConsole, CONFIG.DEBUG);
+    });
+
+    explorer.setDownloadClickAction(async (item) => {
+        const path = item ? item.path : editor.BASE_DIR;
+        const currentFile = APP_STATE.CURRENT_FILE;
+        const isUnsaved = currentFile && !currentFile.readonly && currentFile.changed;
+        const folder = path.endsWith("/") ? path : path + "/";
+        if (isUnsaved && (currentFile.path === path || currentFile.path.startsWith(folder))) {
+            const saved = await saveFile(currentFile.path, currentFile.aceObj.editor.getValue(), api, currentFile, mConsole, CONFIG.DEBUG, phpSyntaxCheck, editor, APP_STATE);
+            if (!saved) {
+                showErrorToast("編集中のファイルを保存できなかったため、ダウンロードを中止しました。");
+                return;
+            }
+        }
+        await downloadItem(path, mConsole);
     });
 
     explorer.setSortClickAction((sortBy, order) => {

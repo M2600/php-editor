@@ -7,6 +7,10 @@ header('Content-Type: application/json');
 // ログイン認証チェック
 requireLogin();
 
+// 実行サーバを分けている場合は、ここから先を実行サーバで処理する
+require_once(__DIR__ . '/includes/exec_server_relay.php');
+ExecServerRelay::forwardIfEnabled('file_manager');
+
 require_once("file_functions.php");
 require_once("debug.php");
 

@@ -11,6 +11,18 @@ if (session_status() === PHP_SESSION_ACTIVE) {
     return;
 }
 
+// 実行サーバの内部APIでは、エディタから届いた利用者の情報を使う（exec_worker.php が設定済み）
+if (defined('EXEC_WORKER_REQUEST')) {
+    return;
+}
+
+// 実行サーバでは、内部API以外の画面・ログイン・APIを動かさない
+require_once(__DIR__ . '/includes/app_config.php');
+if ((string)AppConfig::get('exec_worker_key', '') !== '') {
+    http_response_code(404);
+    exit();
+}
+
 // HTTPS接続かどうかを判定
 $isHttps = (
     (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||

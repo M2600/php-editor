@@ -16,6 +16,8 @@ if(!file_exists($LOG_DIR)){
 }
 
 $FILE_ROOT = $userRoot . "/data/php_editor/sandbox/";
+// 履歴(git)の保存先。ユーザープログラムから読み書きできない場所に置く
+$HISTORY_ROOT = $userRoot . "/data/php_editor/history/";
 $USER_SCRIPT_PHP_INI = $userRoot . "/data/php_editor/sandbox/php.ini";
 //error_log($FILE_ROOT);
 
@@ -914,14 +916,45 @@ function phpRemoveSystemFunctions($phpString){
 
 // ==================== Git version management ====================
 
-function ensureGitRepo(string $userDir): bool {
-    if (is_dir($userDir . '.git')) {
+/**
+ * 履歴リポジトリ(git-dir)の保存先を取得
+ * ユーザープログラムから書き換えられると、hooks や config 経由でエディタの権限で
+ * コマンドが動いてしまうため、ユーザーディレクトリ(open_basedir)の外に置く。
+ * @param string $userDir getUserRoot() の戻り値
+ * @return string git-dir の絶対パス（末尾の/なし）
+ */
+function getGitDir(string $userDir): string {
+    global $FILE_ROOT, $HISTORY_ROOT;
+    if (strpos($userDir, $FILE_ROOT) !== 0) {
+        throw new Exception('User directory is outside of file root');
+    }
+    return $HISTORY_ROOT . trim(substr($userDir, strlen($FILE_ROOT)), '/') . '.git';
+}
+
+/**
+ * 履歴リポジトリが使える状態か確認する。
+ * 旧形式（ユーザーディレクトリ内の .git）しかない場合は、初回だけ新しい保存先へ引き継ぐ。
+ */
+function hasGitRepo(string $userDir): bool {
+    if (is_dir(getGitDir($userDir))) {
         return true;
     }
-    $escaped = escapeshellarg(rtrim($userDir, '/'));
-    exec("git -C $escaped init 2>&1", $out, $code);
-    if ($code !== 0) {
-        logError("git init failed", ['dir' => $userDir, 'output' => $out]);
+    $legacyDir = $userDir . '.git';
+    if (!is_dir($legacyDir) || is_link($legacyDir)) {
+        return false;
+    }
+    return createGitRepo($userDir, $legacyDir);
+}
+
+function ensureGitRepo(string $userDir): bool {
+    if (hasGitRepo($userDir)) {
+        return true;
+    }
+    // 旧形式の引き継ぎに失敗した場合は、空の履歴で上書きせずに止める
+    if (is_dir($userDir . '.git')) {
+        return false;
+    }
+    if (!createGitRepo($userDir)) {
         return false;
     }
     $gitignorePath = $userDir . '.gitignore';
@@ -931,11 +964,148 @@ function ensureGitRepo(string $userDir): bool {
     return true;
 }
 
+/**
+ * 履歴リポジトリを新規作成する。$legacyDir を渡すと、その履歴を引き継ぐ。
+ * 途中で失敗しても中途半端なリポジトリが残らないよう、一時ディレクトリで完成させてから配置する。
+ */
+function createGitRepo(string $userDir, ?string $legacyDir = null): bool {
+    $gitDir = getGitDir($userDir);
+    if (!is_dir(dirname($gitDir)) && !@mkdir(dirname($gitDir), 0700, true) && !is_dir(dirname($gitDir))) {
+        logError("git history directory creation failed", ['dir' => dirname($gitDir)]);
+        return false;
+    }
+    $tmpDir = $gitDir . '.tmp-' . bin2hex(random_bytes(8));
+    exec("git init --bare " . escapeshellarg($tmpDir) . " 2>&1", $out, $code);
+    if ($code !== 0) {
+        logError("git init failed", ['dir' => $tmpDir, 'output' => $out]);
+        exec("rm -rf " . escapeshellarg($tmpDir));
+        return false;
+    }
+    if ($legacyDir !== null && !importLegacyGitHistory($legacyDir, $tmpDir)) {
+        logError("git history migration failed", ['dir' => $legacyDir]);
+        exec("rm -rf " . escapeshellarg($tmpDir));
+        return false;
+    }
+    if (!@rename($tmpDir, $gitDir)) {
+        exec("rm -rf " . escapeshellarg($tmpDir));
+        // 同時に届いた別のリクエストが先に作成した場合は、それを使う
+        return is_dir($gitDir);
+    }
+    if ($legacyDir !== null) {
+        logInfo("git history migrated", ['from' => $legacyDir, 'to' => $gitDir]);
+    }
+    return true;
+}
+
+/**
+ * 旧形式の .git から、コミットなどのオブジェクトと最新コミットの位置だけを取り込む。
+ * hooks・config・alternates などはユーザーが書き換えている可能性があるため引き継がない。
+ * 元の .git は変更しない。
+ */
+function importLegacyGitHistory(string $legacyDir, string $gitDir): bool {
+    $latestCommit = readLegacyGitHead($legacyDir);
+    if ($latestCommit === null) {
+        return false;
+    }
+    if ($latestCommit === '') {
+        return true; // まだコミットがない
+    }
+    foreach (scandir($legacyDir . '/objects') ?: [] as $subDir) {
+        if ($subDir === 'pack') {
+            $namePattern = '/^pack-[0-9a-f]{40}\.(pack|idx|rev)$/';
+        } elseif (preg_match('/^[0-9a-f]{2}$/', $subDir)) {
+            $namePattern = '/^[0-9a-f]{38}$/';
+        } else {
+            continue;
+        }
+        $sourceDir = $legacyDir . '/objects/' . $subDir;
+        if (is_link($sourceDir) || !is_dir($sourceDir)) {
+            continue;
+        }
+        $targetDir = $gitDir . '/objects/' . $subDir;
+        if (!is_dir($targetDir) && !mkdir($targetDir, 0700)) {
+            return false;
+        }
+        foreach (scandir($sourceDir) ?: [] as $name) {
+            $source = $sourceDir . '/' . $name;
+            if (!preg_match($namePattern, $name) || is_link($source) || !is_file($source)) {
+                continue;
+            }
+            if (!copy($source, $targetDir . '/' . $name)) {
+                return false;
+            }
+        }
+    }
+    $base = "git --git-dir=" . escapeshellarg($gitDir);
+    $commit = escapeshellarg($latestCommit);
+    foreach (["update-ref HEAD $commit", "fsck --connectivity-only --no-dangling", "read-tree HEAD"] as $command) {
+        $out = [];
+        exec("$base $command 2>&1", $out, $code);
+        if ($code !== 0) {
+            logError("git history import failed", ['command' => $command, 'output' => array_slice($out, 0, 20)]);
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * 旧形式の .git の最新コミットのハッシュを、gitコマンドを使わずに読み取る
+ * （旧 .git の config を git に読ませないため）
+ * @return string|null コミットがなければ空文字列、HEADを読み取れなければnull
+ */
+function readLegacyGitHead(string $legacyDir): ?string {
+    $head = trim((string)@file_get_contents($legacyDir . '/HEAD'));
+    if (preg_match('/^[0-9a-f]{40}$/', $head)) {
+        return $head;
+    }
+    if (!preg_match('#^ref: (refs/heads/[A-Za-z0-9_\-]+(?:[./][A-Za-z0-9_\-]+)*)$#', $head, $matches)) {
+        return null;
+    }
+    $hash = trim((string)@file_get_contents($legacyDir . '/' . $matches[1]));
+    if (preg_match('/^[0-9a-f]{40}$/', $hash)) {
+        return $hash;
+    }
+    // git gc 後は packed-refs にまとめられている
+    $packedRefs = (string)@file_get_contents($legacyDir . '/packed-refs');
+    if (preg_match('#^([0-9a-f]{40}) ' . preg_quote($matches[1], '#') . '$#m', $packedRefs, $packed)) {
+        return $packed[1];
+    }
+    return '';
+}
+
 function gitCmd(string $userDir, string $userId): string {
-    $escapedDir   = escapeshellarg(rtrim($userDir, '/'));
-    $escapedName  = escapeshellarg($userId);
-    $escapedEmail = escapeshellarg($userId . '@php-editor.local');
-    return "git -C $escapedDir -c user.name=$escapedName -c user.email=$escapedEmail";
+    $escapedDir    = escapeshellarg(rtrim($userDir, '/'));
+    $escapedGitDir = escapeshellarg(getGitDir($userDir));
+    $escapedName   = escapeshellarg($userId);
+    $escapedEmail  = escapeshellarg($userId . '@php-editor.local');
+    // サブフォルダ内にユーザーが置いた .git は信用できないため、サブモジュールの検査は行わない
+    return "git -C $escapedDir --git-dir=$escapedGitDir --work-tree=$escapedDir"
+        . " -c core.bare=false -c diff.ignoreSubmodules=all"
+        . " -c user.name=$escapedName -c user.email=$escapedEmail";
+}
+
+/**
+ * 全ての変更をステージする。
+ * サブフォルダに .git があると、git add はその中の config を読んで git を動かし、
+ * 仕掛けられたコマンドを実行してしまう（diff.ignoreSubmodules では防げない）。
+ * 登録済みのサブモジュールを先に index から外しておくと、中では git が動かない。
+ */
+function gitAddAll(string $base): bool {
+    exec("$base ls-files -s 2>&1", $entries, $code);
+    if ($code !== 0) {
+        return false;
+    }
+    if (preg_grep('/^160000 /', $entries)) {
+        $command = "$base ls-files -s -z | grep -z '^160000 ' | cut -z -f2-"
+            . " | $base update-index -z --force-remove --stdin 2>&1";
+        exec($command, $out, $code);
+        if ($code !== 0) {
+            return false;
+        }
+    }
+    exec("$base add -A 2>&1", $addOut, $code);
+    return $code === 0;
 }
 
 function gitSnapshot(string $userDir, string $message, string $userId): array {
@@ -947,8 +1117,7 @@ function gitSnapshot(string $userDir, string $message, string $userId): array {
     if (empty(array_filter($statusOut))) {
         return ['committed' => false, 'hash' => null, 'message' => 'no changes'];
     }
-    exec("$base add -A 2>&1", $addOut, $addCode);
-    if ($addCode !== 0) {
+    if (!gitAddAll($base)) {
         return ['committed' => false, 'hash' => null, 'message' => 'git add failed'];
     }
     $safeMsg     = mb_substr($message, 0, 80, 'UTF-8');
@@ -963,7 +1132,7 @@ function gitSnapshot(string $userDir, string $message, string $userId): array {
 }
 
 function gitHistory(string $userDir, string $userId, ?string $filterPath = null, int $limit = 50): array {
-    if (!is_dir($userDir . '.git')) {
+    if (!hasGitRepo($userDir)) {
         return [];
     }
     $base    = gitCmd($userDir, $userId);
@@ -996,7 +1165,7 @@ function gitHistory(string $userDir, string $userId, ?string $filterPath = null,
 }
 
 function gitCommitFiles(string $userDir, string $userId, string $hash): array {
-    if (!is_dir($userDir . '.git')) {
+    if (!hasGitRepo($userDir)) {
         return [];
     }
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) {
@@ -1011,7 +1180,7 @@ function gitRestore(string $userDir, string $userId, string $hash): array {
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) {
         return ['success' => false, 'error' => 'invalid commit hash'];
     }
-    if (!is_dir($userDir . '.git')) {
+    if (!hasGitRepo($userDir)) {
         return ['success' => false, 'error' => 'no git repository'];
     }
     $base        = gitCmd($userDir, $userId);
@@ -1022,7 +1191,9 @@ function gitRestore(string $userDir, string $userId, string $hash): array {
     if ($checkoutCode !== 0) {
         return ['success' => false, 'error' => implode("\n", $checkoutOut)];
     }
-    exec("$base add -A 2>&1", $addOut, $addCode);
+    if (!gitAddAll($base)) {
+        return ['success' => false, 'error' => 'git add failed'];
+    }
     $restoreMsg  = escapeshellarg('restored to: ' . mb_substr($origMsg, 0, 60, 'UTF-8'));
     exec("$base commit -m $restoreMsg 2>&1", $commitOut, $commitCode);
     if ($commitCode !== 0) {
@@ -1036,7 +1207,7 @@ function gitRestore(string $userDir, string $userId, string $hash): array {
 function gitDiff(string $userDir, string $userId, string $hash1, string $hash2 = 'HEAD', ?string $filterPath = null): string {
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash1)) return '';
     if ($hash2 !== 'HEAD' && !preg_match('/^[0-9a-f]{40}$/i', $hash2)) return '';
-    if (!is_dir($userDir . '.git')) return '';
+    if (!hasGitRepo($userDir)) return '';
     $base    = gitCmd($userDir, $userId);
     $range   = escapeshellarg($hash1) . '..' . ($hash2 === 'HEAD' ? 'HEAD' : escapeshellarg($hash2));
     $rel     = ($filterPath !== null) ? ltrim($filterPath, '/') : '';
@@ -1047,7 +1218,7 @@ function gitDiff(string $userDir, string $userId, string $hash1, string $hash2 =
 
 function gitCommitDiff(string $userDir, string $userId, string $hash, ?string $filterPath = null): string {
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) return '';
-    if (!is_dir($userDir . '.git')) return '';
+    if (!hasGitRepo($userDir)) return '';
     $base    = gitCmd($userDir, $userId);
     $rel     = ($filterPath !== null) ? ltrim($filterPath, '/') : '';
     $fileArg = ($rel !== '') ? '-- ' . escapeshellarg($rel) : '';
@@ -1060,7 +1231,7 @@ function gitShowFile(string $userDir, string $userId, string $hash, string $file
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) {
         return ['found' => false, 'content' => '', 'error' => 'invalid commit hash'];
     }
-    if (!is_dir($userDir . '.git')) {
+    if (!hasGitRepo($userDir)) {
         return ['found' => false, 'content' => '', 'error' => 'no git repository'];
     }
     $base      = gitCmd($userDir, $userId);

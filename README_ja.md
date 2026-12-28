@@ -155,6 +155,7 @@ PHPエディタはLMStudio APIを使用したAI駆動コーディングアシス
 - **OS**: Linux Mint 21.3 x86_64
 - **ウェブサーバー**: nginx 1.18.0
 - **PHP**: PHP-FPM 8.3（php-curl、php-cgi付き）
+  - API開発モードの実行と構文チェックには、PHP-FPMと同じバージョンの`php-cgi8.x`・`php8.x`を使います。PHP-FPMのバージョンを変えるときは、同じバージョンの`php8.x-cgi`・`php8.x-cli`・`php8.x-sqlite3`も入れてください
 - **パッケージマネージャー**: Composer
 
 #### 完全なNginx設定

@@ -127,7 +127,7 @@ class Debug {
             error_log("[Debug] Autoload script found: " . $autoloadScript);
         }
         
-        $cmd = 'php-cgi';
+        $cmd = getPhpCommand('php-cgi');
         
         // カスタム php.ini を使用（存在する場合）
         if (file_exists($debugConfig)) {

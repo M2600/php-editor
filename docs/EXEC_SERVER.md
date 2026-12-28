@@ -9,13 +9,13 @@
 |---|---|
 | ログイン、画面、AIチャット | 作品の公開ページ |
 | 名簿（`user.csv`）、クラスの登録（`.owner`）、AIのキー | 学生のファイル、SQLite、履歴 |
-| 本人確認をして中継 | 保存、一覧、アップロード、履歴、構文チェック、プログラムの実行 |
+| 本人確認をして中継 | 保存、一覧、アップロード、ダウンロード、履歴、構文チェック、プログラムの実行 |
 
 学生のファイルは実行サーバだけにあります。同期はしません。
 
 ## 仕組み
 
-1. `file_manager.php`・`file_upload.php`・`git_manager.php` は、ログインを確認した後、`ExecServerRelay` で実行サーバの `api/exec_worker.php` にリクエストを送ります。
+1. `file_manager.php`・`file_upload.php`・`file_download.php`・`git_manager.php` は、ログインを確認した後、`ExecServerRelay` で実行サーバの `api/exec_worker.php` にリクエストを送ります。
 2. 送る情報は、利用者ID・クラス・代理ログインの読み取り専用かどうかだけです。Cookieは送りません。
 3. `exec_worker.php` は、共有鍵による署名と時刻（前後120秒）を確認し、同じAPIのコードで処理します。
 
@@ -41,6 +41,7 @@
 ```
 
 - `ai_config.php` と `user.csv` は、実行サーバに置きません。
+- 実行サーバに `php8.4-zip` を入れます（フォルダのダウンロードに使います）。
 - 2台の間はWireGuardなどで暗号化します。学生のファイルの中身は、アプリ側では暗号化しません。
 - エディタ側の nginx では、`/user-programs/` の配信をやめます。残すと、分けた意味がなくなります。
 

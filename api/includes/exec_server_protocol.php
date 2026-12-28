@@ -13,7 +13,7 @@ class ExecServerProtocol {
     public const HEADER_ACCEPTED = 'X-Exec-Accepted';
 
     /** 中継するAPI。ここにないものは実行サーバで動かさない */
-    public const ENDPOINTS = ['file_manager', 'file_upload', 'git_manager'];
+    public const ENDPOINTS = ['file_manager', 'file_upload', 'file_download', 'git_manager'];
 
     /** 2台の時計のずれとして許す秒数 */
     public const MAX_CLOCK_SKEW = 120;

@@ -13,6 +13,10 @@ class ExecServerRelay {
     private const FILE_TIMEOUT = 30;
     private const RUN_TIMEOUT = 90; // Cloudflareが100秒で切断するため、それより短くする
     private const UPLOAD_TIMEOUT = 600;
+    private const DOWNLOAD_TIMEOUT = 600;
+
+    /** ダウンロードのとき、実行サーバの応答からそのまま渡すヘッダー */
+    private const STREAM_HEADER_PATTERN = '/^(Content-Type|Content-Length|Content-Disposition|Cache-Control|X-Content-Type-Options):/i';
 
     private const RUN_ACTIONS = ['run', 'cgi_run'];
 
@@ -43,6 +47,8 @@ class ExecServerRelay {
 
         if ($endpoint === 'file_upload') {
             self::forwardUpload($request, $key);
+        } elseif ($endpoint === 'file_download') {
+            self::forwardDownload($request, $key);
         } else {
             self::forwardJson($request, $key);
         }
@@ -118,12 +124,26 @@ class ExecServerRelay {
         self::respond($status, $contentType, $responseBody);
     }
 
+    /** 大きなファイルをメモリに載せないよう、実行サーバから届いた分ずつブラウザへ送る */
+    private static function forwardDownload(array $request, string $key): void {
+        $body = (string)file_get_contents('php://input');
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        self::send(
+            $request, $key, $body, ExecServerProtocol::digestRawBody($body), 'file', self::DOWNLOAD_TIMEOUT, true
+        );
+    }
+
     /**
      * @param string|array $body JSON文字列、またはmultipartの項目
      * @param string $pool 'run'（プログラムの実行）か 'file'（それ以外）。実行が詰まっても保存できるよう枠を分ける
+     * @param bool $isStreaming true なら、届いた本文を戻り値にせず、そのままブラウザへ送る
      * @return array [HTTPステータス, Content-Type, 本文]
      */
-    private static function send(array $request, string $key, $body, string $digest, string $pool, int $timeout): array {
+    private static function send(
+        array $request, string $key, $body, string $digest, string $pool, int $timeout, bool $isStreaming = false
+    ): array {
         $encodedRequest = base64_encode(json_encode($request, JSON_THROW_ON_ERROR));
         $headers = [
             ExecServerProtocol::HEADER_REQUEST . ': ' . $encodedRequest,
@@ -134,6 +154,7 @@ class ExecServerRelay {
             $headers[] = 'Content-Type: application/json';
         }
         $isAccepted = false;
+        $streamHeaders = [];
         $curl = curl_init(rtrim(AppConfig::get('exec_server_url'), '/') . "/$pool/exec_worker.php");
         curl_setopt_array($curl, [
             CURLOPT_POST => true,
@@ -144,18 +165,41 @@ class ExecServerRelay {
             CURLOPT_TIMEOUT => $timeout,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_PROXY => '',
-            CURLOPT_HEADERFUNCTION => function ($curl, $line) use (&$isAccepted) {
+            CURLOPT_HEADERFUNCTION => function ($curl, $line) use (&$isAccepted, &$streamHeaders) {
                 if (stripos($line, ExecServerProtocol::HEADER_ACCEPTED . ':') === 0) {
                     $isAccepted = true;
+                } elseif (preg_match(self::STREAM_HEADER_PATTERN, $line)) {
+                    $streamHeaders[] = trim($line);
                 }
                 return strlen($line);
             },
         ]);
+        $startStream = function () use ($curl, &$streamHeaders) {
+            http_response_code(curl_getinfo($curl, CURLINFO_RESPONSE_CODE));
+            array_map('header', $streamHeaders);
+        };
+        if ($isStreaming) {
+            curl_setopt($curl, CURLOPT_WRITEFUNCTION, function ($curl, $chunk) use (&$isAccepted, $startStream) {
+                if ($isAccepted) {
+                    if (!headers_sent()) {
+                        $startStream();
+                    }
+                    echo $chunk;
+                    flush();
+                }
+                return strlen($chunk);
+            });
+        }
         set_time_limit($timeout + 30);
         $responseBody = curl_exec($curl);
         $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
         $contentType = curl_getinfo($curl, CURLINFO_CONTENT_TYPE) ?: 'application/json';
 
+        if ($responseBody === false && headers_sent()) {
+            // 送信の途中で切れた。Content-Length に足りないので、ブラウザ側では失敗になる
+            error_log('[ExecServerRelay] download interrupted: ' . curl_error($curl));
+            exit();
+        }
         if ($responseBody === false) {
             $isTimeout = curl_errno($curl) === CURLE_OPERATION_TIMEDOUT
                 && curl_getinfo($curl, CURLINFO_CONNECT_TIME) > 0;
@@ -164,6 +208,9 @@ class ExecServerRelay {
         if (!$isAccepted) {
             // 鍵や時刻の不一致、nginxのエラーなど。401をそのまま返すとログイン画面へ飛んでしまう
             self::fail("request was not accepted by the worker (HTTP $status)");
+        }
+        if ($isStreaming && !headers_sent()) {
+            $startStream(); // 空のファイルでは本文が届かない
         }
         return [$status, $contentType, $responseBody];
     }

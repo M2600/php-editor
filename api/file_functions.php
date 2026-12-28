@@ -1115,6 +1115,8 @@ function gitCmd(string $userDir, string $userId): string {
     // サブフォルダ内にユーザーが置いた .git は信用できないため、サブモジュールの検査は行わない
     return "git -C $escapedDir --git-dir=$escapedGitDir --work-tree=$escapedDir"
         . " -c core.bare=false -c diff.ignoreSubmodules=all"
+        // 日本語のファイル名を \346\227... の形にせず、そのまま出力する
+        . " -c core.quotepath=false"
         . " -c user.name=$escapedName -c user.email=$escapedEmail";
 }
 
@@ -1209,32 +1211,172 @@ function gitCommitFiles(string $userDir, string $userId, string $hash): array {
     return ($code === 0) ? array_values(array_filter($out)) : [];
 }
 
-function gitRestore(string $userDir, string $userId, string $hash): array {
+/**
+ * SQLite のデータベースファイル（-wal などの付属ファイルを含む）か判定
+ */
+function isDatabaseFile(string $path): bool {
+    return preg_match('/\.(db|sqlite|sqlite3|db3)(-(wal|shm|journal))?$/i', $path) === 1;
+}
+
+/**
+ * 指定した時点と今のファイルの違いを取得
+ * @param string|null $file 指定すると、そのファイルだけを調べる
+ * @return array|null [パス => 状態] 状態は M:内容が違う / D:今はない / A:その時点にはない。失敗時は null
+ */
+function gitChangesSince(string $userDir, string $userId, string $hash, ?string $file = null): ?array {
+    $base = gitCmd($userDir, $userId);
+    // 今のファイルを index に反映してから比べる
+    if (!gitAddAll($base)) {
+        return null;
+    }
+    $fileArg = $file !== null ? '-- ' . escapeshellarg($file) : '';
+    exec("$base --literal-pathspecs diff --cached --name-status --no-renames -z "
+        . escapeshellarg($hash) . " $fileArg 2>/dev/null", $out, $code);
+    if ($code !== 0) {
+        return null;
+    }
+    // -z の出力は「状態 NUL パス NUL」の繰り返し
+    $fields = explode("\0", rtrim(implode("\n", $out), "\0"));
+    $changes = [];
+    for ($i = 0; $i + 1 < count($fields); $i += 2) {
+        $changes[$fields[$i + 1]] = $fields[$i];
+    }
+    return $changes;
+}
+
+/**
+ * 復元で変わるファイルの一覧を取得（確認画面用）
+ * その時点より後に作られたファイルは復元しても残るため、含めない。
+ */
+function gitRestorePreview(string $userDir, string $userId, string $hash, ?string $file = null): array {
+    $error = validateRestoreTarget($userDir, $hash, $file);
+    if ($error !== null) {
+        return ['success' => false, 'error' => $error, 'message' => '復元する内容を確認できませんでした。'];
+    }
+    $changes = gitChangesSince($userDir, $userId, $hash, $file);
+    if ($changes === null) {
+        return ['success' => false, 'error' => 'git diff failed', 'message' => '復元する内容を確認できませんでした。'];
+    }
+    $files = [];
+    foreach ($changes as $path => $status) {
+        if ($status !== 'A') {
+            $files[] = [
+                'path'        => (string)$path,
+                'is_deleted'  => $status === 'D',
+                'is_database' => isDatabaseFile((string)$path),
+            ];
+        }
+    }
+    return ['success' => true, 'files' => $files];
+}
+
+function validateRestoreTarget(string $userDir, string $hash, ?string $file): ?string {
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) {
-        return ['success' => false, 'error' => 'invalid commit hash'];
+        return 'invalid commit hash';
     }
-    if (!hasGitRepo($userDir)) {
-        return ['success' => false, 'error' => 'no git repository'];
+    if ($file === '') {
+        return 'invalid file';
     }
+    return hasGitRepo($userDir) ? null : 'no git repository';
+}
+
+/**
+ * 指定した時点の内容に復元する。復元の直前の状態は、先に履歴へ残す。
+ * @param string|null $file 指定すると、そのファイルだけを復元する
+ * @param bool $includeDatabase データベースファイルも復元するか
+ */
+function gitRestore(string $userDir, string $userId, string $hash, ?string $file = null, bool $includeDatabase = false): array {
+    $failure = fn(string $error, string $message) => ['success' => false, 'error' => $error, 'message' => $message];
+
+    $error = validateRestoreTarget($userDir, $hash, $file);
+    if ($error !== null) {
+        return $failure($error, '復元できませんでした。');
+    }
+    // 今の状態を残せなければ、元に戻せなくなるので復元しない
+    $snapshot = gitSnapshot($userDir, 'before restore', $userId);
+    if (!$snapshot['committed'] && $snapshot['message'] !== 'no changes') {
+        logError("snapshot before restore failed", ['dir' => $userDir, 'output' => $snapshot['message']]);
+        return $failure('snapshot failed', '今の状態を履歴に残せなかったため、復元を中止しました。');
+    }
+    $changes = gitChangesSince($userDir, $userId, $hash, $file);
+    if ($changes === null) {
+        return $failure('git diff failed', '復元できませんでした。');
+    }
+    $paths = [];
+    foreach ($changes as $path => $status) {
+        if ($status !== 'A' && ($includeDatabase || !isDatabaseFile((string)$path))) {
+            $paths[] = (string)$path;
+        }
+    }
+    if (!$paths) {
+        return $failure('no changes', '今の内容と同じため、変わるファイルはありません。');
+    }
+
     $base        = gitCmd($userDir, $userId);
     $escapedHash = escapeshellarg($hash);
     exec("$base show --format='%s' -s $escapedHash 2>&1", $msgOut, $msgCode);
     $origMsg = ($msgCode === 0 && !empty($msgOut)) ? trim($msgOut[0]) : $hash;
-    exec("$base checkout $escapedHash -- . 2>&1", $checkoutOut, $checkoutCode);
-    if ($checkoutCode !== 0) {
-        return ['success' => false, 'error' => implode("\n", $checkoutOut)];
-    }
+
+    $isRestored = gitCheckoutPaths($base, $hash, $paths);
+    removeStaleDatabaseSidecars($userDir, $paths, $changes);
+
     if (!gitAddAll($base)) {
-        return ['success' => false, 'error' => 'git add failed'];
+        return $failure('git add failed', '復元しましたが、履歴に記録できませんでした。');
     }
-    $restoreMsg  = escapeshellarg('restored to: ' . mb_substr($origMsg, 0, 60, 'UTF-8'));
-    exec("$base commit -m $restoreMsg 2>&1", $commitOut, $commitCode);
+    // 途中で失敗した場合も記録する。最新の履歴は画面から復元できないため、記録しないと直前の状態へ戻せない
+    $restoreMsg = ($isRestored ? 'restored ' : 'restore failed ') . ($file !== null ? "$file " : '') . 'to: ' . mb_substr($origMsg, 0, 60, 'UTF-8');
+    exec("$base commit -m " . escapeshellarg($restoreMsg) . " 2>&1", $commitOut, $commitCode);
+    if (!$isRestored) {
+        return $failure('git checkout failed', '一部のファイルを復元できませんでした。履歴の上から2番目を復元すると、元に戻せます。');
+    }
     if ($commitCode !== 0) {
-        return ['success' => false, 'error' => implode("\n", $commitOut)];
+        logError("git commit after restore failed", ['dir' => $userDir, 'output' => $commitOut]);
+        return $failure('git commit failed', '復元しましたが、履歴に記録できませんでした。');
     }
     exec("$base rev-parse HEAD 2>&1", $hashOut, $hashCode);
     $newHash = ($hashCode === 0) ? trim($hashOut[0]) : null;
     return ['success' => true, 'hash' => $newHash];
+}
+
+/**
+ * 指定したパスだけを、その時点の内容にする。
+ * 件数が多くてもコマンドの長さの上限を超えないよう、パスは標準入力で渡す。
+ */
+function gitCheckoutPaths(string $base, string $hash, array $paths): bool {
+    $command = "$base --literal-pathspecs checkout " . escapeshellarg($hash)
+        . " --pathspec-from-file=- --pathspec-file-nul 2>&1";
+    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) {
+        return false;
+    }
+    fwrite($pipes[0], implode("\0", $paths));
+    fclose($pipes[0]);
+    $output = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    if (proc_close($process) !== 0) {
+        logError("git checkout failed", ['output' => mb_strcut((string)$output, 0, 2000, 'UTF-8')]);
+        return false;
+    }
+    return true;
+}
+
+/**
+ * 復元したデータベースに、その時点にはなかった -wal などが残っていれば取り除く。
+ * 新しい -wal が残っていると、SQLite が復元後のデータベースに適用して内容が壊れる。
+ * （取り除く前の内容は、復元直前の履歴に残っている）
+ */
+function removeStaleDatabaseSidecars(string $userDir, array $restoredPaths, array $changes): void {
+    foreach ($restoredPaths as $path) {
+        if (!preg_match('/\.(db|sqlite|sqlite3|db3)$/i', $path)) {
+            continue;
+        }
+        foreach (['-wal', '-shm', '-journal'] as $suffix) {
+            $sidecar = $path . $suffix;
+            if (($changes[$sidecar] ?? '') === 'A' && is_file($userDir . $sidecar)) {
+                unlink($userDir . $sidecar);
+            }
+        }
+    }
 }
 
 function gitDiff(string $userDir, string $userId, string $hash1, string $hash2 = 'HEAD', ?string $filterPath = null): string {

@@ -44,9 +44,10 @@ switch ($action) {
             exit();
         }
         $files = gitCommitFiles($userDir, $userId, $hash);
-        echo json_encode(['status' => 'success', 'files' => $files]);
+        echo json_encode(['status' => 'success', 'files' => $files], JSON_INVALID_UTF8_SUBSTITUTE);
         break;
 
+    case 'restore_preview':
     case 'restore':
         if (!canEditFiles()) {
             http_response_code(403);
@@ -54,11 +55,15 @@ switch ($action) {
             exit();
         }
         $hash   = isset($params['hash']) ? (string)$params['hash'] : '';
-        $result = gitRestore($userDir, $userId, $hash);
+        // file を省略すると、フォルダ全体が対象になる
+        $file   = isset($params['file']) ? ltrim((string)$params['file'], '/') : null;
+        $result = $action === 'restore'
+            ? gitRestore($userDir, $userId, $hash, $file, ($params['include_database'] ?? false) === true)
+            : gitRestorePreview($userDir, $userId, $hash, $file);
         echo json_encode(array_merge(
             ['status' => $result['success'] ? 'success' : 'error'],
             $result
-        ));
+        ), JSON_INVALID_UTF8_SUBSTITUTE);
         break;
 
     case 'diff':
@@ -77,7 +82,7 @@ switch ($action) {
             exit();
         }
         $diff = gitCommitDiff($userDir, $userId, $hash, $filterPath);
-        echo json_encode(['status' => 'success', 'diff' => $diff]);
+        echo json_encode(['status' => 'success', 'diff' => $diff], JSON_INVALID_UTF8_SUBSTITUTE);
         break;
 
     case 'show':

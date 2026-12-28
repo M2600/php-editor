@@ -49,12 +49,18 @@ Ctrl+S / 保存ボタンでのファイル保存成功後にコミット。自�
 S1 → S2 → S3 → S4 → S5(content = S2の状態)
 
 実装:
-  git checkout {hash} -- .
-  git add -A
-  git commit -m "restored to: {元のコミットメッセージ先頭60文字}"
+  1. 今の状態を履歴に残す（"before restore"。残せなければ中止）
+  2. {hash} と今の内容を比べ、変わるファイルだけを git checkout する
+     （データベースのファイルは、確認画面で選んだときだけ）
+  3. git commit -m "restored to: {元のコミットメッセージ先頭60文字}"
 ```
 
-「undoのundo」も可能（直前のS4が残っているため）。
+- 確認画面には、`restore_preview` で調べた、実際に変わるファイルをすべて表示する
+- 履歴パネルの「このファイル」にチェックがあるときは、開いているファイルだけを復元する
+- その時点より後に作られたファイルは、そのまま残る
+- データベースを戻すときは、その時点になかった `-wal` などの付属ファイルを取り除く（残すと復元後のデータベースに適用されるため）
+
+「undoのundo」も可能（直前の状態が「before restore」として残っているため）。
 
 ### 履歴表示の方針
 
@@ -83,13 +89,14 @@ AIツールは `validateFilePath()` により現在の `BASE_DIR` 外のファ�
   - `gitSnapshot(string $userDir, string $message, string $userId): array`
   - `gitHistory(string $userDir, string $userId, ?string $filterPath, int $limit): array`
   - `gitCommitFiles(string $userDir, string $userId, string $hash): array`
-  - `gitRestore(string $userDir, string $userId, string $hash): array`
+  - `gitRestorePreview(string $userDir, string $userId, string $hash, ?string $file): array`
+  - `gitRestore(string $userDir, string $userId, string $hash, ?string $file, bool $includeDatabase): array`
   - `gitDiff(string $userDir, string $userId, string $hash1, string $hash2, ?string $filterPath): string`
   - `gitShowFile(string $userDir, string $userId, string $hash, string $file): array`（`['found' => bool, 'content' => string, 'error' => string]`）
 
 #### `api/git_manager.php`（新規作成）
 - 認証パターン: `session_init.php` → `requireLogin()` → `file_functions.php`
-- actions: `snapshot` / `history` / `commit_files` / `restore` / `diff` / `show`
+- actions: `snapshot` / `history` / `commit_files` / `restore_preview` / `restore` / `diff` / `show`
 - `show` は `not_found` ステータスを返す（ファイルが存在しない or パス誤りの場合）
 
 #### `js/modules/core/file-manager.js`
@@ -111,7 +118,7 @@ AIツールは `validateFilePath()` により現在の `BASE_DIR` 外のファ�
 
 #### `js/modules/ai/ai-tool.js`
 - `resolveGitPath(filePath, baseDir)` — BASE_DIR相対パスをgitリポジトリルート相対パスに変換
-- `showRestoreConfirmation(editor, files)` — `editor.popupWindow()` を使ったカスタム確認ダイアログ（Promise ベース）
+- 復元の確認と実行は `js/modules/core/snapshot-restore.js` の `restoreSnapshot()`（履歴パネルと共通。`editor.popupWindow()` を使った確認ダイアログ）
   - キャンセルボタン / X ボタンどちらでも `resolve(false)` → チャットに「ユーザーによりキャンセルしました」を表示
   - 復元ボタンで `resolve(true)` → 復元実行
 - `callTool()` に `listHistory` / `showFileAtCommit` / `restoreSnapshot` の分岐を追加

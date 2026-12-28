@@ -14,7 +14,8 @@ AIエージェントとユーザの手動編集を対象に、ユーザディレ
 
 ### ディレクトリ構成
 
-- gitリポジトリ: ユーザごとに1つ（`getUserRoot()` 配下 = `~/data/php_editor/sandbox/{classAdminId}/{classId}/{userId}/`）
+- 作業ツリー: `getUserRoot()` = `~/data/php_editor/sandbox/{classAdminId}/{classId}/{userId}/`
+- gitリポジトリ: ユーザごとに1つ（`~/data/php_editor/history/{classAdminId}/{classId}/{userId}.git`）。ユーザープログラムから書き換えられないよう、作業ツリーの外に置く
 - リポジトリの初期化: 初回スナップショット時にlazy init（`git init`）
 
 ### コミット戦略（3種類）
@@ -143,6 +144,7 @@ AIツールは `validateFilePath()` により現在の `BASE_DIR` 外のファ�
 | ディレクトリ外操作 | `$userDir` は必ず `getUserRoot()` から取得 |
 | 偽コミットハッシュ | `/^[0-9a-f]{40}$/i` で拒否 |
 | 読み取り専用モード | `canEditFiles()` で snapshot/restore をガード |
+| `.git` の hooks / config への仕掛け | リポジトリを `open_basedir` の外に置き、旧形式の `.git` からはコミット履歴だけを引き継ぐ |
 | `.git` のブラウザ表示 | `fileRecursive()` でスキップ |
 | `.git` への書き込み | `assertNotGitPath()` で全書き込み関数をガード |
 

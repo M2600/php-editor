@@ -278,8 +278,8 @@ function log_chat_request($logFile, $content, $userId = null) {
 }
 
 $primptText = '';
-if(file_exists(__DIR__ . '/ai_base_prompt.md')){
-    $primptText = file_get_contents(__DIR__ . '/ai_base_prompt.md');
+if(file_exists(__DIR__ . '/ai_prompt.md')){
+    $primptText = file_get_contents(__DIR__ . '/ai_prompt.md');
 }
 
 // ツールが有効な場合は、ツール用のプロンプトを追加

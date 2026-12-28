@@ -68,7 +68,8 @@ export function changeTheme(theme, aceTheme, currentFile, editor, userConfig, DE
 // アプリケーション設定定数
 export const CONFIG = {
     DEBUG: true,
-    FILE_PAGE_BASE_URL: "/user-programs/",
+    // 作品を開くURL。別ドメインで公開する場合は api/config.php の user_program_base_url で指定する
+    FILE_PAGE_BASE_URL: window.SESSION_DATA?.user_program_base_url || "/user-programs/",
     MAX_CHAT_HISTORY: 100,
     CHAT_STORAGE_KEY: "php-editor-chat-history",
     SESSION_PULSE_INTERVAL: 300000, // セッション維持のためのパルス送信間隔（ミリ秒）

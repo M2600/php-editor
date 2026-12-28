@@ -149,7 +149,8 @@ location ~ ^/user-programs/ {
 - [x] SameSite=Strict
 - [x] HttpOnly=1
 - [x] ユーザープログラム側のPHP設定分離
-- [ ] サブドメイン分離（本番環境で推奨）
+- [x] 別オリジンからの書き込み系リクエストの拒否（`session_init.php` の `rejectCrossOriginRequest()`）。`SameSite` は同じドメインの別サブドメインからの送信を防げないため、サブドメイン分離後も必要
+- [ ] サブドメイン分離（本番環境で推奨。`api/config.php` の `user_program_base_url` に作品用のURLを指定し、エディタ側のドメインでは `/user-programs/` を配信しない）
 - [ ] Cookie除外設定（Nginxレベル）
 - [ ] セッション保存パスの完全分離
 

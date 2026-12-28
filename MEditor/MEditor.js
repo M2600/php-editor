@@ -5612,7 +5612,12 @@ export class MEditor {
             return previewer.iframe.src;
         };
         previewer.reload = () => {
-            previewer.iframe.contentWindow.location.reload();
+            try {
+                previewer.iframe.contentWindow.location.reload();
+            } catch (e) {
+                // 別ドメインのページは reload() を呼べないため、URLを設定し直して読み込む
+                previewer.iframe.src = previewer.iframe.src;
+            }
         };
         previewer.setTitle = (title) => {
             previewer.title.element.innerHTML = title;

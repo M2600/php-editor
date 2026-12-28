@@ -98,7 +98,7 @@ document.getElementById("editor").style.display = "none";
 
 const DEBUG = true;
 
-const FILEPAGEBASEURL = "/user-programs/";
+const FILEPAGEBASEURL = window.SESSION_DATA?.user_program_base_url || "/user-programs/";
 
 const EXT_LANG = [
     {
@@ -498,7 +498,7 @@ async function showQRCode() {
     let url = new URL(window.location.href);
     console.log(url);
 
-    let qrCode = new QRCode(dialog, url.origin + FILEPAGEBASEURL + USERID + "/" + FILENAME);
+    let qrCode = new QRCode(dialog, new URL(FILEPAGEBASEURL, url).href + USERID + "/" + FILENAME);
     let closeButton = document.createElement("button");
     closeButton.innerHTML = "<i class=\"fa-solid fa-xmark\"></i>";
     closeButton.style.position = "absolute";

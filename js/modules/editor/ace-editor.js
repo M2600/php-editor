@@ -252,10 +252,7 @@ export async function openInOtherWindow(currentFile, saveFile, runBrowserTab, fi
         await saveFile(currentFile.path, currentFile.aceObj.editor.getValue());
     }
     
-    let url = Path.join(filePageBaseUrl, userId, currentFile.path);
-    if(url.endsWith("/")){
-        url = url.substring(0, url.length - 1);
-    }
+    let url = buildRunUrl(filePageBaseUrl, userId, currentFile.path);
     
     // GETパラメータをクエリ文字列として追加
     if (getParams && Object.keys(getParams).length > 0) {
@@ -281,7 +278,8 @@ export async function openInOtherWindow(currentFile, saveFile, runBrowserTab, fi
 
 // ドメイン付きの絶対実行URL (GETパラメータ無し) を組み立てる
 export function buildRunUrl(filePageBaseUrl, userId, path) {
-    let url = window.location.origin + Path.join(filePageBaseUrl, userId, path);
+    // filePageBaseUrl は別ドメインの絶対URLの場合があるため、Path.join (連続する / をまとめる) には渡さない
+    let url = new URL(filePageBaseUrl, window.location.origin).href + Path.join(userId, path);
     if(url.endsWith("/")){
         url = url.substring(0, url.length - 1);
     }

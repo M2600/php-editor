@@ -5,6 +5,8 @@ require_once(__DIR__ . '/logger.php');
 
 require_once(__DIR__ . '/debug.php');
 
+require_once(__DIR__ . '/includes/app_config.php');
+
 //$iniConf = parse_ini_file("../config.ini");
 //error_log(print_r($iniConf, true));
 
@@ -285,6 +287,33 @@ function getPhpCommand($baseName){
         'fallback' => $baseName
     ]);
     return $baseName;
+}
+
+/**
+ * 学生のプログラムを実行するPHPコマンドを取得
+ * config.php の user_program_timeout が設定されていれば、その秒数で打ち切る。
+ * （max_execution_time は sleep や外部との通信の時間を数えないため、timeout コマンドを使う）
+ */
+function getUserProgramCommand(string $baseName): string {
+    $seconds = getUserProgramTimeout();
+    $prefix = $seconds > 0 ? "timeout -k 2 $seconds " : '';
+    return $prefix . getPhpCommand($baseName);
+}
+
+function getUserProgramTimeout(): int {
+    return max(0, (int)AppConfig::get('user_program_timeout', 0));
+}
+
+/**
+ * 時間切れで打ち切られた場合の説明を取得（それ以外は null）
+ */
+function getTimeoutMessage(int $exitCode): ?string {
+    $seconds = getUserProgramTimeout();
+    // timeout コマンドは、打ち切ったときに 124（強制終了では 137）を返す
+    if ($seconds > 0 && in_array($exitCode, [124, 137], true)) {
+        return "実行時間の上限（{$seconds}秒）を超えたため、停止しました。";
+    }
+    return null;
 }
 
 /**
@@ -743,7 +772,7 @@ function phpRunError($userPath){
         // 実行するファイルのディレクトリに移動
         $fileDirectory = dirname($serverPath);
         chdir($fileDirectory);
-        $command = getPhpCommand("php") . " ";
+        $command = getUserProgramCommand("php") . " ";
         global $USER_SCRIPT_PHP_INI;
         if(file_exists($USER_SCRIPT_PHP_INI)){
             $command .= "-c " . shellEscape($USER_SCRIPT_PHP_INI) . " ";
@@ -768,6 +797,10 @@ function phpRunError($userPath){
         }
         
         if($return != 0){
+            $timeoutMessage = getTimeoutMessage($return);
+            if($timeoutMessage !== null){
+                $output[] = $timeoutMessage;
+            }
             return array("status" => true, "message" => $output);
         }
         return array("status" => false, "message" => $output);
@@ -797,7 +830,7 @@ function phpCgiRun($userPath, $printHttpHeaders=false, $GETParams=array()){
 
         $userRoot = getUserRoot();
         global $USER_SCRIPT_PHP_INI;
-        $command = getPhpCommand("php-cgi") . " ";
+        $command = getUserProgramCommand("php-cgi") . " ";
         if(!$printHttpHeaders){
             $command .= "-q ";
         }

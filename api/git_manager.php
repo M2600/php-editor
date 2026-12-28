@@ -2,6 +2,11 @@
 require_once(__DIR__ . '/session_init.php');
 header('Content-Type: application/json');
 requireLogin();
+
+// 実行サーバを分けている場合は、ここから先を実行サーバで処理する
+require_once(__DIR__ . '/includes/exec_server_relay.php');
+ExecServerRelay::forwardIfEnabled('git_manager');
+
 require_once('file_functions.php');
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {

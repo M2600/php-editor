@@ -11,6 +11,18 @@ if (session_status() === PHP_SESSION_ACTIVE) {
     return;
 }
 
+// 実行サーバの内部APIでは、エディタから届いた利用者の情報を使う（exec_worker.php が設定済み）
+if (defined('EXEC_WORKER_REQUEST')) {
+    return;
+}
+
+// 実行サーバでは、内部API以外の画面・ログイン・APIを動かさない
+require_once(__DIR__ . '/includes/app_config.php');
+if ((string)AppConfig::get('exec_worker_key', '') !== '') {
+    http_response_code(404);
+    exit();
+}
+
 // HTTPS接続かどうかを判定
 $isHttps = (
     (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
@@ -35,8 +47,45 @@ ini_set('session.name', 'PHP_EDITOR_SID');
 // セッション有効期間を明示 (8時間)。リクエスト毎に延長される (#27)
 ini_set('session.gc_maxlifetime', 28800);
 
+// 他のサイトのページから、ログイン中の利用者になりすまして送られた操作を拒否する
+rejectCrossOriginRequest();
+
 // セッション開始
 session_start();
+
+/**
+ * 別オリジンのページから送られた、読み取り以外のリクエストを拒否する。
+ * SameSite=Lax は同じドメインの別サブドメイン（作品の公開用など）からの送信を防げないため、
+ * ブラウザが付けるヘッダーで送信元を確認する。
+ */
+function rejectCrossOriginRequest() {
+    if (in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD', 'OPTIONS'], true)) {
+        return;
+    }
+    $fetchSite = $_SERVER['HTTP_SEC_FETCH_SITE'] ?? '';
+    $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+    if ($fetchSite !== '') {
+        $isAllowed = in_array($fetchSite, ['same-origin', 'none'], true);
+    } elseif ($origin !== '') {
+        // Sec-Fetch-Site を送らないブラウザ向け
+        $originHost = preg_replace('#^https?://#i', '', $origin);
+        $isAllowed = strcasecmp($originHost, $_SERVER['HTTP_HOST'] ?? '') === 0;
+    } else {
+        $isAllowed = true; // ブラウザ以外（負荷測定など）
+    }
+    if ($isAllowed) {
+        return;
+    }
+    error_log("Cross-origin request rejected: origin=$origin, uri=" . ($_SERVER['REQUEST_URI'] ?? ''));
+    http_response_code(403);
+    header('Content-Type: application/json');
+    echo json_encode([
+        "status" => "error",
+        "error" => "Cross-origin request rejected",
+        "message" => "別のサイトからの操作は受け付けません。"
+    ]);
+    exit();
+}
 
 /**
  * ログイン認証チェック

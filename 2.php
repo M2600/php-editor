@@ -5,6 +5,8 @@ require_once(__DIR__ . '/api/session_init.php');
 // ログイン認証チェック
 requireLogin();
 
+require_once(__DIR__ . '/api/includes/app_config.php');
+
 // セッション情報をJavaScriptに渡す
 $sessionData = [
     'id'             => $_SESSION['id']             ?? null,
@@ -12,7 +14,8 @@ $sessionData = [
     'class_admin_id' => $_SESSION['class_admin_id'] ?? '_system_',
     'class_id'       => $_SESSION['class_id']       ?? '_system_',
     'is_proxy'       => isProxyLogin(),
-    'proxy_info'     => null
+    'proxy_info'     => null,
+    'user_program_base_url' => AppConfig::userProgramBaseUrl()
 ];
 
 if (isProxyLogin() && isset($_SESSION['proxy_login'])) {

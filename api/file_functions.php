@@ -5,6 +5,8 @@ require_once(__DIR__ . '/logger.php');
 
 require_once(__DIR__ . '/debug.php');
 
+require_once(__DIR__ . '/includes/app_config.php');
+
 //$iniConf = parse_ini_file("../config.ini");
 //error_log(print_r($iniConf, true));
 
@@ -16,6 +18,10 @@ if(!file_exists($LOG_DIR)){
 }
 
 $FILE_ROOT = $userRoot . "/data/php_editor/sandbox/";
+// 履歴(git)の保存先。ユーザープログラムから読み書きできない場所に置く
+$HISTORY_ROOT = $userRoot . "/data/php_editor/history/";
+// ダウンロード用のzipなどを作る場所。/tmp はユーザープログラムから読めるため使わない
+$DOWNLOAD_WORK_ROOT = $userRoot . "/data/php_editor/download_tmp/";
 $USER_SCRIPT_PHP_INI = $userRoot . "/data/php_editor/sandbox/php.ini";
 //error_log($FILE_ROOT);
 
@@ -65,8 +71,8 @@ function isPathInUserRoot($path, $userRoot){
     }
     
     // パスがユーザールート配下にあるかチェック
-    // strpos() === 0 は「文字列が指定した文字列で始まる」という意味
-    $isInside = strpos($realPath, $realUserRoot) === 0;
+    // 末尾に / を付けて比べる（付けないと、s1 の利用者が s10 のフォルダも読めてしまう）
+    $isInside = str_starts_with($realPath . '/', $realUserRoot . '/');
     
     if(!$isInside){
         logWarning("Path traversal attempt detected", [
@@ -263,6 +269,53 @@ function createSafeErrorResponse($message, $context = null){
 
 function shellEscape($str){
     return escapeshellarg($str);
+}
+
+/**
+ * ユーザープログラムの実行・構文チェックに使うPHPコマンドのパスを取得
+ * 「php」「php-cgi」の参照先は、新しいPHPがパッケージ更新で入ると切り替わることがある。
+ * 公開URL（PHP-FPM）と違うバージョンで実行しないよう、このエディタを動かしているPHPと
+ * 同じバージョンのコマンド（例: /usr/bin/php-cgi8.4）を優先する。
+ * @param string $baseName コマンド名（"php" または "php-cgi"）
+ * @return string コマンドのパス（同じバージョンのものがない場合は $baseName のまま）
+ */
+function getPhpCommand($baseName){
+    $versionedCommand = PHP_BINDIR . '/' . $baseName . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+    if(is_executable($versionedCommand)){
+        return $versionedCommand;
+    }
+    logWarning("Versioned PHP command not found, falling back to default", [
+        'expected' => $versionedCommand,
+        'fallback' => $baseName
+    ]);
+    return $baseName;
+}
+
+/**
+ * 学生のプログラムを実行するPHPコマンドを取得
+ * config.php の user_program_timeout が設定されていれば、その秒数で打ち切る。
+ * （max_execution_time は sleep や外部との通信の時間を数えないため、timeout コマンドを使う）
+ */
+function getUserProgramCommand(string $baseName): string {
+    $seconds = getUserProgramTimeout();
+    $prefix = $seconds > 0 ? "timeout -k 2 $seconds " : '';
+    return $prefix . getPhpCommand($baseName);
+}
+
+function getUserProgramTimeout(): int {
+    return max(0, (int)AppConfig::get('user_program_timeout', 0));
+}
+
+/**
+ * 時間切れで打ち切られた場合の説明を取得（それ以外は null）
+ */
+function getTimeoutMessage(int $exitCode): ?string {
+    $seconds = getUserProgramTimeout();
+    // timeout コマンドは、打ち切ったときに 124（強制終了では 137）を返す
+    if ($seconds > 0 && in_array($exitCode, [124, 137], true)) {
+        return "実行時間の上限（{$seconds}秒）を超えたため、停止しました。";
+    }
+    return null;
 }
 
 /**
@@ -569,11 +622,6 @@ function uploadFile($userPath, $fileInfo){
     }
 }
 
-function downloadFile($userPath){
-
-}
-
-
 // delete file
 function deleteFile($userPath){
     assertNotGitPath($userPath);
@@ -692,7 +740,7 @@ function fileObject($userPath){
 function phpSyntaxError($userPath){
     try{
         $serverPath = convertUserPath($userPath);
-        exec("php -l " . shellEscape($serverPath) . " 2>&1", $output, $return);
+        exec(getPhpCommand("php") . " -l " . shellEscape($serverPath) . " 2>&1", $output, $return);
         
         // サーバーパスをユーザーパスに変換してからHTMLエスケープ
         $output = sanitizeOutputPaths($output);
@@ -721,7 +769,7 @@ function phpRunError($userPath){
         // 実行するファイルのディレクトリに移動
         $fileDirectory = dirname($serverPath);
         chdir($fileDirectory);
-        $command = "php ";
+        $command = getUserProgramCommand("php") . " ";
         global $USER_SCRIPT_PHP_INI;
         if(file_exists($USER_SCRIPT_PHP_INI)){
             $command .= "-c " . shellEscape($USER_SCRIPT_PHP_INI) . " ";
@@ -746,6 +794,10 @@ function phpRunError($userPath){
         }
         
         if($return != 0){
+            $timeoutMessage = getTimeoutMessage($return);
+            if($timeoutMessage !== null){
+                $output[] = $timeoutMessage;
+            }
             return array("status" => true, "message" => $output);
         }
         return array("status" => false, "message" => $output);
@@ -775,7 +827,7 @@ function phpCgiRun($userPath, $printHttpHeaders=false, $GETParams=array()){
 
         $userRoot = getUserRoot();
         global $USER_SCRIPT_PHP_INI;
-        $command = "php-cgi ";
+        $command = getUserProgramCommand("php-cgi") . " ";
         if(!$printHttpHeaders){
             $command .= "-q ";
         }
@@ -894,14 +946,45 @@ function phpRemoveSystemFunctions($phpString){
 
 // ==================== Git version management ====================
 
-function ensureGitRepo(string $userDir): bool {
-    if (is_dir($userDir . '.git')) {
+/**
+ * 履歴リポジトリ(git-dir)の保存先を取得
+ * ユーザープログラムから書き換えられると、hooks や config 経由でエディタの権限で
+ * コマンドが動いてしまうため、ユーザーディレクトリ(open_basedir)の外に置く。
+ * @param string $userDir getUserRoot() の戻り値
+ * @return string git-dir の絶対パス（末尾の/なし）
+ */
+function getGitDir(string $userDir): string {
+    global $FILE_ROOT, $HISTORY_ROOT;
+    if (strpos($userDir, $FILE_ROOT) !== 0) {
+        throw new Exception('User directory is outside of file root');
+    }
+    return $HISTORY_ROOT . trim(substr($userDir, strlen($FILE_ROOT)), '/') . '.git';
+}
+
+/**
+ * 履歴リポジトリが使える状態か確認する。
+ * 旧形式（ユーザーディレクトリ内の .git）しかない場合は、初回だけ新しい保存先へ引き継ぐ。
+ */
+function hasGitRepo(string $userDir): bool {
+    if (is_dir(getGitDir($userDir))) {
         return true;
     }
-    $escaped = escapeshellarg(rtrim($userDir, '/'));
-    exec("git -C $escaped init 2>&1", $out, $code);
-    if ($code !== 0) {
-        logError("git init failed", ['dir' => $userDir, 'output' => $out]);
+    $legacyDir = $userDir . '.git';
+    if (!is_dir($legacyDir) || is_link($legacyDir)) {
+        return false;
+    }
+    return createGitRepo($userDir, $legacyDir);
+}
+
+function ensureGitRepo(string $userDir): bool {
+    if (hasGitRepo($userDir)) {
+        return true;
+    }
+    // 旧形式の引き継ぎに失敗した場合は、空の履歴で上書きせずに止める
+    if (is_dir($userDir . '.git')) {
+        return false;
+    }
+    if (!createGitRepo($userDir)) {
         return false;
     }
     $gitignorePath = $userDir . '.gitignore';
@@ -911,11 +994,150 @@ function ensureGitRepo(string $userDir): bool {
     return true;
 }
 
+/**
+ * 履歴リポジトリを新規作成する。$legacyDir を渡すと、その履歴を引き継ぐ。
+ * 途中で失敗しても中途半端なリポジトリが残らないよう、一時ディレクトリで完成させてから配置する。
+ */
+function createGitRepo(string $userDir, ?string $legacyDir = null): bool {
+    $gitDir = getGitDir($userDir);
+    if (!is_dir(dirname($gitDir)) && !@mkdir(dirname($gitDir), 0700, true) && !is_dir(dirname($gitDir))) {
+        logError("git history directory creation failed", ['dir' => dirname($gitDir)]);
+        return false;
+    }
+    $tmpDir = $gitDir . '.tmp-' . bin2hex(random_bytes(8));
+    exec("git init --bare " . escapeshellarg($tmpDir) . " 2>&1", $out, $code);
+    if ($code !== 0) {
+        logError("git init failed", ['dir' => $tmpDir, 'output' => $out]);
+        exec("rm -rf " . escapeshellarg($tmpDir));
+        return false;
+    }
+    if ($legacyDir !== null && !importLegacyGitHistory($legacyDir, $tmpDir)) {
+        logError("git history migration failed", ['dir' => $legacyDir]);
+        exec("rm -rf " . escapeshellarg($tmpDir));
+        return false;
+    }
+    if (!@rename($tmpDir, $gitDir)) {
+        exec("rm -rf " . escapeshellarg($tmpDir));
+        // 同時に届いた別のリクエストが先に作成した場合は、それを使う
+        return is_dir($gitDir);
+    }
+    if ($legacyDir !== null) {
+        logInfo("git history migrated", ['from' => $legacyDir, 'to' => $gitDir]);
+    }
+    return true;
+}
+
+/**
+ * 旧形式の .git から、コミットなどのオブジェクトと最新コミットの位置だけを取り込む。
+ * hooks・config・alternates などはユーザーが書き換えている可能性があるため引き継がない。
+ * 元の .git は変更しない。
+ */
+function importLegacyGitHistory(string $legacyDir, string $gitDir): bool {
+    $latestCommit = readLegacyGitHead($legacyDir);
+    if ($latestCommit === null) {
+        return false;
+    }
+    if ($latestCommit === '') {
+        return true; // まだコミットがない
+    }
+    foreach (scandir($legacyDir . '/objects') ?: [] as $subDir) {
+        if ($subDir === 'pack') {
+            $namePattern = '/^pack-[0-9a-f]{40}\.(pack|idx|rev)$/';
+        } elseif (preg_match('/^[0-9a-f]{2}$/', $subDir)) {
+            $namePattern = '/^[0-9a-f]{38}$/';
+        } else {
+            continue;
+        }
+        $sourceDir = $legacyDir . '/objects/' . $subDir;
+        if (is_link($sourceDir) || !is_dir($sourceDir)) {
+            continue;
+        }
+        $targetDir = $gitDir . '/objects/' . $subDir;
+        if (!is_dir($targetDir) && !mkdir($targetDir, 0700)) {
+            return false;
+        }
+        foreach (scandir($sourceDir) ?: [] as $name) {
+            $source = $sourceDir . '/' . $name;
+            if (!preg_match($namePattern, $name) || is_link($source) || !is_file($source)) {
+                continue;
+            }
+            if (!copy($source, $targetDir . '/' . $name)) {
+                return false;
+            }
+        }
+    }
+    $base = "git --git-dir=" . escapeshellarg($gitDir);
+    $commit = escapeshellarg($latestCommit);
+    foreach (["update-ref HEAD $commit", "fsck --connectivity-only --no-dangling", "read-tree HEAD"] as $command) {
+        $out = [];
+        exec("$base $command 2>&1", $out, $code);
+        if ($code !== 0) {
+            logError("git history import failed", ['command' => $command, 'output' => array_slice($out, 0, 20)]);
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * 旧形式の .git の最新コミットのハッシュを、gitコマンドを使わずに読み取る
+ * （旧 .git の config を git に読ませないため）
+ * @return string|null コミットがなければ空文字列、HEADを読み取れなければnull
+ */
+function readLegacyGitHead(string $legacyDir): ?string {
+    $head = trim((string)@file_get_contents($legacyDir . '/HEAD'));
+    if (preg_match('/^[0-9a-f]{40}$/', $head)) {
+        return $head;
+    }
+    if (!preg_match('#^ref: (refs/heads/[A-Za-z0-9_\-]+(?:[./][A-Za-z0-9_\-]+)*)$#', $head, $matches)) {
+        return null;
+    }
+    $hash = trim((string)@file_get_contents($legacyDir . '/' . $matches[1]));
+    if (preg_match('/^[0-9a-f]{40}$/', $hash)) {
+        return $hash;
+    }
+    // git gc 後は packed-refs にまとめられている
+    $packedRefs = (string)@file_get_contents($legacyDir . '/packed-refs');
+    if (preg_match('#^([0-9a-f]{40}) ' . preg_quote($matches[1], '#') . '$#m', $packedRefs, $packed)) {
+        return $packed[1];
+    }
+    return '';
+}
+
 function gitCmd(string $userDir, string $userId): string {
-    $escapedDir   = escapeshellarg(rtrim($userDir, '/'));
-    $escapedName  = escapeshellarg($userId);
-    $escapedEmail = escapeshellarg($userId . '@php-editor.local');
-    return "git -C $escapedDir -c user.name=$escapedName -c user.email=$escapedEmail";
+    $escapedDir    = escapeshellarg(rtrim($userDir, '/'));
+    $escapedGitDir = escapeshellarg(getGitDir($userDir));
+    $escapedName   = escapeshellarg($userId);
+    $escapedEmail  = escapeshellarg($userId . '@php-editor.local');
+    // サブフォルダ内にユーザーが置いた .git は信用できないため、サブモジュールの検査は行わない
+    return "git -C $escapedDir --git-dir=$escapedGitDir --work-tree=$escapedDir"
+        . " -c core.bare=false -c diff.ignoreSubmodules=all"
+        // 日本語のファイル名を \346\227... の形にせず、そのまま出力する
+        . " -c core.quotepath=false"
+        . " -c user.name=$escapedName -c user.email=$escapedEmail";
+}
+
+/**
+ * 全ての変更をステージする。
+ * サブフォルダに .git があると、git add はその中の config を読んで git を動かし、
+ * 仕掛けられたコマンドを実行してしまう（diff.ignoreSubmodules では防げない）。
+ * 登録済みのサブモジュールを先に index から外しておくと、中では git が動かない。
+ */
+function gitAddAll(string $base): bool {
+    exec("$base ls-files -s 2>&1", $entries, $code);
+    if ($code !== 0) {
+        return false;
+    }
+    if (preg_grep('/^160000 /', $entries)) {
+        $command = "$base ls-files -s -z | grep -z '^160000 ' | cut -z -f2-"
+            . " | $base update-index -z --force-remove --stdin 2>&1";
+        exec($command, $out, $code);
+        if ($code !== 0) {
+            return false;
+        }
+    }
+    exec("$base add -A 2>&1", $addOut, $code);
+    return $code === 0;
 }
 
 function gitSnapshot(string $userDir, string $message, string $userId): array {
@@ -927,8 +1149,7 @@ function gitSnapshot(string $userDir, string $message, string $userId): array {
     if (empty(array_filter($statusOut))) {
         return ['committed' => false, 'hash' => null, 'message' => 'no changes'];
     }
-    exec("$base add -A 2>&1", $addOut, $addCode);
-    if ($addCode !== 0) {
+    if (!gitAddAll($base)) {
         return ['committed' => false, 'hash' => null, 'message' => 'git add failed'];
     }
     $safeMsg     = mb_substr($message, 0, 80, 'UTF-8');
@@ -943,7 +1164,7 @@ function gitSnapshot(string $userDir, string $message, string $userId): array {
 }
 
 function gitHistory(string $userDir, string $userId, ?string $filterPath = null, int $limit = 50): array {
-    if (!is_dir($userDir . '.git')) {
+    if (!hasGitRepo($userDir)) {
         return [];
     }
     $base    = gitCmd($userDir, $userId);
@@ -976,7 +1197,7 @@ function gitHistory(string $userDir, string $userId, ?string $filterPath = null,
 }
 
 function gitCommitFiles(string $userDir, string $userId, string $hash): array {
-    if (!is_dir($userDir . '.git')) {
+    if (!hasGitRepo($userDir)) {
         return [];
     }
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) {
@@ -987,36 +1208,178 @@ function gitCommitFiles(string $userDir, string $userId, string $hash): array {
     return ($code === 0) ? array_values(array_filter($out)) : [];
 }
 
-function gitRestore(string $userDir, string $userId, string $hash): array {
+/**
+ * SQLite のデータベースファイル（-wal などの付属ファイルを含む）か判定
+ */
+function isDatabaseFile(string $path): bool {
+    return preg_match('/\.(db|sqlite|sqlite3|db3)(-(wal|shm|journal))?$/i', $path) === 1;
+}
+
+/**
+ * 指定した時点と今のファイルの違いを取得
+ * @param string|null $file 指定すると、そのファイルだけを調べる
+ * @return array|null [パス => 状態] 状態は M:内容が違う / D:今はない / A:その時点にはない。失敗時は null
+ */
+function gitChangesSince(string $userDir, string $userId, string $hash, ?string $file = null): ?array {
+    $base = gitCmd($userDir, $userId);
+    // 今のファイルを index に反映してから比べる
+    if (!gitAddAll($base)) {
+        return null;
+    }
+    $fileArg = $file !== null ? '-- ' . escapeshellarg($file) : '';
+    exec("$base --literal-pathspecs diff --cached --name-status --no-renames -z "
+        . escapeshellarg($hash) . " $fileArg 2>/dev/null", $out, $code);
+    if ($code !== 0) {
+        return null;
+    }
+    // -z の出力は「状態 NUL パス NUL」の繰り返し
+    $fields = explode("\0", rtrim(implode("\n", $out), "\0"));
+    $changes = [];
+    for ($i = 0; $i + 1 < count($fields); $i += 2) {
+        $changes[$fields[$i + 1]] = $fields[$i];
+    }
+    return $changes;
+}
+
+/**
+ * 復元で変わるファイルの一覧を取得（確認画面用）
+ * その時点より後に作られたファイルは復元しても残るため、含めない。
+ */
+function gitRestorePreview(string $userDir, string $userId, string $hash, ?string $file = null): array {
+    $error = validateRestoreTarget($userDir, $hash, $file);
+    if ($error !== null) {
+        return ['success' => false, 'error' => $error, 'message' => '復元する内容を確認できませんでした。'];
+    }
+    $changes = gitChangesSince($userDir, $userId, $hash, $file);
+    if ($changes === null) {
+        return ['success' => false, 'error' => 'git diff failed', 'message' => '復元する内容を確認できませんでした。'];
+    }
+    $files = [];
+    foreach ($changes as $path => $status) {
+        if ($status !== 'A') {
+            $files[] = [
+                'path'        => (string)$path,
+                'is_deleted'  => $status === 'D',
+                'is_database' => isDatabaseFile((string)$path),
+            ];
+        }
+    }
+    return ['success' => true, 'files' => $files];
+}
+
+function validateRestoreTarget(string $userDir, string $hash, ?string $file): ?string {
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) {
-        return ['success' => false, 'error' => 'invalid commit hash'];
+        return 'invalid commit hash';
     }
-    if (!is_dir($userDir . '.git')) {
-        return ['success' => false, 'error' => 'no git repository'];
+    if ($file === '') {
+        return 'invalid file';
     }
+    return hasGitRepo($userDir) ? null : 'no git repository';
+}
+
+/**
+ * 指定した時点の内容に復元する。復元の直前の状態は、先に履歴へ残す。
+ * @param string|null $file 指定すると、そのファイルだけを復元する
+ * @param bool $includeDatabase データベースファイルも復元するか
+ */
+function gitRestore(string $userDir, string $userId, string $hash, ?string $file = null, bool $includeDatabase = false): array {
+    $failure = fn(string $error, string $message) => ['success' => false, 'error' => $error, 'message' => $message];
+
+    $error = validateRestoreTarget($userDir, $hash, $file);
+    if ($error !== null) {
+        return $failure($error, '復元できませんでした。');
+    }
+    // 今の状態を残せなければ、元に戻せなくなるので復元しない
+    $snapshot = gitSnapshot($userDir, 'before restore', $userId);
+    if (!$snapshot['committed'] && $snapshot['message'] !== 'no changes') {
+        logError("snapshot before restore failed", ['dir' => $userDir, 'output' => $snapshot['message']]);
+        return $failure('snapshot failed', '今の状態を履歴に残せなかったため、復元を中止しました。');
+    }
+    $changes = gitChangesSince($userDir, $userId, $hash, $file);
+    if ($changes === null) {
+        return $failure('git diff failed', '復元できませんでした。');
+    }
+    $paths = [];
+    foreach ($changes as $path => $status) {
+        if ($status !== 'A' && ($includeDatabase || !isDatabaseFile((string)$path))) {
+            $paths[] = (string)$path;
+        }
+    }
+    if (!$paths) {
+        return $failure('no changes', '今の内容と同じため、変わるファイルはありません。');
+    }
+
     $base        = gitCmd($userDir, $userId);
     $escapedHash = escapeshellarg($hash);
     exec("$base show --format='%s' -s $escapedHash 2>&1", $msgOut, $msgCode);
     $origMsg = ($msgCode === 0 && !empty($msgOut)) ? trim($msgOut[0]) : $hash;
-    exec("$base checkout $escapedHash -- . 2>&1", $checkoutOut, $checkoutCode);
-    if ($checkoutCode !== 0) {
-        return ['success' => false, 'error' => implode("\n", $checkoutOut)];
+
+    $isRestored = gitCheckoutPaths($base, $hash, $paths);
+    removeStaleDatabaseSidecars($userDir, $paths, $changes);
+
+    if (!gitAddAll($base)) {
+        return $failure('git add failed', '復元しましたが、履歴に記録できませんでした。');
     }
-    exec("$base add -A 2>&1", $addOut, $addCode);
-    $restoreMsg  = escapeshellarg('restored to: ' . mb_substr($origMsg, 0, 60, 'UTF-8'));
-    exec("$base commit -m $restoreMsg 2>&1", $commitOut, $commitCode);
+    // 途中で失敗した場合も記録する。最新の履歴は画面から復元できないため、記録しないと直前の状態へ戻せない
+    $restoreMsg = ($isRestored ? 'restored ' : 'restore failed ') . ($file !== null ? "$file " : '') . 'to: ' . mb_substr($origMsg, 0, 60, 'UTF-8');
+    exec("$base commit -m " . escapeshellarg($restoreMsg) . " 2>&1", $commitOut, $commitCode);
+    if (!$isRestored) {
+        return $failure('git checkout failed', '一部のファイルを復元できませんでした。履歴の上から2番目を復元すると、元に戻せます。');
+    }
     if ($commitCode !== 0) {
-        return ['success' => false, 'error' => implode("\n", $commitOut)];
+        logError("git commit after restore failed", ['dir' => $userDir, 'output' => $commitOut]);
+        return $failure('git commit failed', '復元しましたが、履歴に記録できませんでした。');
     }
     exec("$base rev-parse HEAD 2>&1", $hashOut, $hashCode);
     $newHash = ($hashCode === 0) ? trim($hashOut[0]) : null;
     return ['success' => true, 'hash' => $newHash];
 }
 
+/**
+ * 指定したパスだけを、その時点の内容にする。
+ * 件数が多くてもコマンドの長さの上限を超えないよう、パスは標準入力で渡す。
+ */
+function gitCheckoutPaths(string $base, string $hash, array $paths): bool {
+    $command = "$base --literal-pathspecs checkout " . escapeshellarg($hash)
+        . " --pathspec-from-file=- --pathspec-file-nul 2>&1";
+    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) {
+        return false;
+    }
+    fwrite($pipes[0], implode("\0", $paths));
+    fclose($pipes[0]);
+    $output = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    if (proc_close($process) !== 0) {
+        logError("git checkout failed", ['output' => mb_strcut((string)$output, 0, 2000, 'UTF-8')]);
+        return false;
+    }
+    return true;
+}
+
+/**
+ * 復元したデータベースに、その時点にはなかった -wal などが残っていれば取り除く。
+ * 新しい -wal が残っていると、SQLite が復元後のデータベースに適用して内容が壊れる。
+ * （取り除く前の内容は、復元直前の履歴に残っている）
+ */
+function removeStaleDatabaseSidecars(string $userDir, array $restoredPaths, array $changes): void {
+    foreach ($restoredPaths as $path) {
+        if (!preg_match('/\.(db|sqlite|sqlite3|db3)$/i', $path)) {
+            continue;
+        }
+        foreach (['-wal', '-shm', '-journal'] as $suffix) {
+            $sidecar = $path . $suffix;
+            if (($changes[$sidecar] ?? '') === 'A' && is_file($userDir . $sidecar)) {
+                unlink($userDir . $sidecar);
+            }
+        }
+    }
+}
+
 function gitDiff(string $userDir, string $userId, string $hash1, string $hash2 = 'HEAD', ?string $filterPath = null): string {
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash1)) return '';
     if ($hash2 !== 'HEAD' && !preg_match('/^[0-9a-f]{40}$/i', $hash2)) return '';
-    if (!is_dir($userDir . '.git')) return '';
+    if (!hasGitRepo($userDir)) return '';
     $base    = gitCmd($userDir, $userId);
     $range   = escapeshellarg($hash1) . '..' . ($hash2 === 'HEAD' ? 'HEAD' : escapeshellarg($hash2));
     $rel     = ($filterPath !== null) ? ltrim($filterPath, '/') : '';
@@ -1027,7 +1390,7 @@ function gitDiff(string $userDir, string $userId, string $hash1, string $hash2 =
 
 function gitCommitDiff(string $userDir, string $userId, string $hash, ?string $filterPath = null): string {
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) return '';
-    if (!is_dir($userDir . '.git')) return '';
+    if (!hasGitRepo($userDir)) return '';
     $base    = gitCmd($userDir, $userId);
     $rel     = ($filterPath !== null) ? ltrim($filterPath, '/') : '';
     $fileArg = ($rel !== '') ? '-- ' . escapeshellarg($rel) : '';
@@ -1040,7 +1403,7 @@ function gitShowFile(string $userDir, string $userId, string $hash, string $file
     if (!preg_match('/^[0-9a-f]{40}$/i', $hash)) {
         return ['found' => false, 'content' => '', 'error' => 'invalid commit hash'];
     }
-    if (!is_dir($userDir . '.git')) {
+    if (!hasGitRepo($userDir)) {
         return ['found' => false, 'content' => '', 'error' => 'no git repository'];
     }
     $base      = gitCmd($userDir, $userId);

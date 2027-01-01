@@ -1704,6 +1704,9 @@ export class MEditor {
                 {text: "アップロード", title: "ファイルをアップロードする", clickAction: (e) => {
                     parentObj.explorer.uploadClickAction();
                 }},
+                {text: "ダウンロード", title: "表示中のフォルダをzipでダウンロードする", clickAction: (e) => {
+                    parentObj.explorer.downloadClickAction();
+                }},
             ]);
             this.page.popupMenuCloseAction = () => {
                 //parentObj.explorer.content.element.style.overflowY = "auto";
@@ -1815,6 +1818,14 @@ export class MEditor {
 
         parentObj.explorer.setUploadClickAction = (func) => {
             parentObj.explorer.uploadClickAction = func;
+        }
+
+        // item を省略すると、表示中のフォルダが対象になる
+        parentObj.explorer.downloadClickAction = (item) => {
+            console.log("download: ", item);
+        }
+        parentObj.explorer.setDownloadClickAction = (func) => {
+            parentObj.explorer.downloadClickAction = func;
         }
 
 
@@ -2217,6 +2228,7 @@ export class MEditor {
                     this.explorer.moveClickAction(fileInfo);
                 }},
                 {text: "複製", title: "ファイルを複製", clickAction: (e) => {this.explorer.duplicateClickAction(fileInfo);}},
+                {text: "ダウンロード", title: "ファイルをダウンロード", clickAction: (e) => {this.explorer.downloadClickAction(fileInfo);}},
                 {text: "削除", title: "ファイルを削除", clickAction: (e) => {this.explorer.deleteClickAction(fileInfo);}},
             ]);
             this.page.popupMenuCloseAction = () => {
@@ -2281,6 +2293,7 @@ export class MEditor {
                             this.explorer.moveClickAction(fileInfo);
                         }},
                         {text: "複製", title: "ファイルを複製", clickAction: (e) => {this.explorer.duplicateClickAction(fileInfo);}},
+                        {text: "ダウンロード", title: "ファイルをダウンロード", clickAction: (e) => {this.explorer.downloadClickAction(fileInfo);}},
                         {text: "削除", title: "ファイルを削除", clickAction: (e) => {this.explorer.deleteClickAction(fileInfo);}},
                     ],
                     {pos: [e.clientX, e.clientY]},
@@ -2466,6 +2479,9 @@ export class MEditor {
                     //console.log("upload: ", dirInfo);
                     this.explorer.uploadClickAction(dirInfo);
                 }},
+                {text: "ダウンロード", title: "フォルダをzipでダウンロード", clickAction: (e) => {
+                    this.explorer.downloadClickAction(dirInfo);
+                }},
                 {text: "削除", title: "フォルダを削除", clickAction: (e) => {
                     //console.log("delete: ", dirInfo);
                     this.explorer.deleteDirClickAction(dirInfo);
@@ -2527,6 +2543,9 @@ export class MEditor {
                 {text: "アップロード", title: "フォルダ内にファイルをアップロード", clickAction: (e) => {
                     //console.log("upload: ", dirInfo);
                     this.explorer.uploadClickAction(dirInfo);
+                }},
+                {text: "ダウンロード", title: "フォルダをzipでダウンロード", clickAction: (e) => {
+                    this.explorer.downloadClickAction(dirInfo);
                 }},
                 {text: "削除", title: "フォルダを削除", clickAction: (e) => {
                     //console.log("delete: ", dirInfo);
@@ -5612,7 +5631,12 @@ export class MEditor {
             return previewer.iframe.src;
         };
         previewer.reload = () => {
-            previewer.iframe.contentWindow.location.reload();
+            try {
+                previewer.iframe.contentWindow.location.reload();
+            } catch (e) {
+                // 別ドメインのページは reload() を呼べないため、URLを設定し直して読み込む
+                previewer.iframe.src = previewer.iframe.src;
+            }
         };
         previewer.setTitle = (title) => {
             previewer.title.element.innerHTML = title;

@@ -127,7 +127,7 @@ class Debug {
             error_log("[Debug] Autoload script found: " . $autoloadScript);
         }
         
-        $cmd = 'php-cgi';
+        $cmd = getUserProgramCommand('php-cgi');
         
         // カスタム php.ini を使用（存在する場合）
         if (file_exists($debugConfig)) {
@@ -186,6 +186,11 @@ class Debug {
         $exitCode = proc_close($process);
         
         error_log("[Debug] Exit code: " . $exitCode);
+        
+        $timeoutMessage = getTimeoutMessage($exitCode);
+        if ($timeoutMessage !== null) {
+            $errors = rtrim($timeoutMessage . "\n" . $errors);
+        }
         
         // CGIヘッダーを除去
         $output = preg_replace('/^.*?\r?\n\r?\n/s', '', $output, 1);

@@ -1,6 +1,9 @@
 // history-panel.js
 // バージョン履歴ブラウザUIパネル
 
+import { restoreSnapshot } from './snapshot-restore.js';
+import { showErrorToast } from '../ui/loading.js';
+
 function formatTimestamp(iso) {
     const d = new Date(iso);
     if (isNaN(d.getTime())) return iso;
@@ -10,56 +13,6 @@ function formatTimestamp(iso) {
     const hh   = String(d.getHours()).padStart(2, '0');
     const mi   = String(d.getMinutes()).padStart(2, '0');
     return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
-}
-
-function showConfirmDialog(editor, files) {
-    if (!editor || typeof editor.popupWindow !== 'function') {
-        return Promise.resolve(window.confirm(
-            `以下のファイルをコミット時点の状態に復元します:\n\n${files.join('\n')}\n\n続行しますか？`
-        ));
-    }
-    return new Promise((resolve) => {
-        const contents = document.createElement('div');
-        contents.style.minWidth = '18em';
-
-        const msg = document.createElement('div');
-        msg.textContent = '以下のファイルをコミット時点の状態に復元します:';
-        msg.style.marginBottom = '.5em';
-        contents.appendChild(msg);
-
-        const list = document.createElement('ul');
-        list.style.margin = '0 0 .8em 1em';
-        list.style.padding = '0';
-        list.style.fontSize = '.9em';
-        files.forEach(f => {
-            const li = document.createElement('li');
-            li.textContent = f;
-            list.appendChild(li);
-        });
-        contents.appendChild(list);
-
-        const controls = document.createElement('div');
-        controls.style.display = 'flex';
-        controls.style.gap = '.5em';
-        controls.style.justifyContent = 'flex-end';
-        contents.appendChild(controls);
-
-        const cancelBtn = document.createElement('button');
-        cancelBtn.textContent = 'キャンセル';
-        cancelBtn.classList.add('meditor-diff-ignore-btn');
-        cancelBtn.addEventListener('click', () => { popup.remove(); resolve(false); });
-        controls.appendChild(cancelBtn);
-
-        const restoreBtn = document.createElement('button');
-        restoreBtn.textContent = '復元する';
-        restoreBtn.classList.add('meditor-diff-apply-btn');
-        restoreBtn.addEventListener('click', () => { popup.remove(); resolve(true); });
-        controls.appendChild(restoreBtn);
-
-        const popup = editor.popupWindow('復元の確認', contents);
-        const closeBtn = popup.element.querySelector('.meditor-popup-window-close-button');
-        if (closeBtn) closeBtn.addEventListener('click', () => resolve(false));
-    });
 }
 
 /**
@@ -368,11 +321,15 @@ export function createHistoryPanel(editor, api, appState, onRestore) {
     async function doRestore(hash, btn) {
         btn.disabled = true;
         try {
-            const filesData = await api('/api/git_manager.php', { action: 'commit_files', hash });
-            const confirmed = await showConfirmDialog(editor, filesData.files ?? []);
-            if (!confirmed) return;
-
-            await api('/api/git_manager.php', { action: 'restore', hash });
+            const result = await restoreSnapshot({
+                editor,
+                api,
+                hash,
+                file: filterCheckbox.checked ? (appState.CURRENT_FILE?.path ?? null) : null,
+                currentFile: appState.CURRENT_FILE
+            });
+            if (result.status === 'failed') showErrorToast(result.message);
+            if (result.status !== 'restored') return;
             if (typeof onRestore === 'function') onRestore();
         } catch (e) {
             console.error('[history-panel] restore error:', e);

@@ -79,7 +79,10 @@ export async function api(url, body = {}, options = {}) {
             throw new ApiError('session', '未ログインまたはセッションが無効です。再度ログインしてください。', { status: 401, notified: true });
         }
         if (!response.ok) {
-            throw fail(new ApiError('http', `サーバーエラーが発生しました (HTTP ${response.status})`, { status: response.status }));
+            // 実行サーバの停止・時間切れ (503/504) は、サーバーからの説明を表示する
+            const detail = [503, 504].includes(response.status) ? await response.json().catch(() => null) : null;
+            const message = detail?.message || `サーバーエラーが発生しました (HTTP ${response.status})`;
+            throw fail(new ApiError('http', message, { status: response.status }));
         }
 
         let data;

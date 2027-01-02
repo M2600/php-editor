@@ -2242,6 +2242,13 @@ export class MEditor {
         return fileControl;
     }
 
+    publishedBadge() {
+        const badge = document.createElement("span");
+        badge.classList.add(this.CLASS_NAME_PREFIX + "published-badge");
+        badge.textContent = "公開中";
+        return badge;
+    }
+
     explorerFile(parentObj, fileInfo) {
         let file = {};
         file.name = fileInfo.name;
@@ -2311,6 +2318,9 @@ export class MEditor {
         fileName.element.innerHTML = file.name;
         file.element.appendChild(fileName.element);
         file.nameElm = fileName;
+        if (fileInfo.isPublished) {
+            fileName.element.appendChild(this.publishedBadge());
+        }
 
         // 追加アイコン表示（例: 未保存*や警告など）
         file.iconElm = null;
@@ -2586,6 +2596,9 @@ export class MEditor {
         dirNameText.element.innerHTML = dir.name + "/";
         dirMenu.name.element.appendChild(dirNameText.element);
         dirMenu.name.Text = dirNameText;
+        if (dirInfo.isPublished) {
+            dirNameText.element.appendChild(this.publishedBadge());
+        }
 
         let dirContent = {};
         dirContent.element = document.createElement("div");

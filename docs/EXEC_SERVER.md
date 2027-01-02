@@ -38,6 +38,7 @@
 ```php
 'exec_worker_key' => '（同じ共有鍵）',
 'user_program_timeout' => 30,
+'publish_by_button' => true, // 「公開」を押した作品だけを公開する（PUBLISH_BY_BUTTON.md）
 ```
 
 - `ai_config.php` と `user.csv` は、実行サーバに置きません。

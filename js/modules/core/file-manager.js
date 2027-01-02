@@ -434,6 +434,7 @@ export async function loadExplorer(path, api, appState, editor) {
         appState.USER_ID = data.id;
         let prevFILE_LIST = appState.FILE_LIST;
         appState.FILE_LIST = data.files;
+        appState.PUBLISHED_ITEMS = data.publishedItems ?? null;
         editor.BASE_DIR = path;
         const _sd = window.SESSION_DATA;
         const _systemIds = ['_system_'];
@@ -458,6 +459,14 @@ export async function loadExplorer(path, api, appState, editor) {
         if (appState.FILE_LIST && appState.FILE_LIST.files) {
             appState.FILE_LIST.files = markPrivateFiles(appState.FILE_LIST.files, path);
         }
+        
+        // 公開の単位は一番上のフォルダかファイルなので、一番上を表示しているときだけ印を付ける
+        if (path === '/' && appState.PUBLISHED_ITEMS) {
+            appState.FILE_LIST.files.forEach(file => {
+                file.isPublished = appState.PUBLISHED_ITEMS.includes(file.name);
+            });
+        }
+        appState.FILE_ACTION_BUTTONS?.update();
         
         // エクスプローラー表示でファイルパスを設定
         await editor.explorer.loadExplorer(appState.FILE_LIST);

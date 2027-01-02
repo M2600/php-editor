@@ -454,6 +454,27 @@ function extToLang(ext) {
     return lang;
 }
 
+var PREVIEWTOKEN = null;
+
+// 実行に使うURLを取得する。公開していない作品では、期限のある一時URLになる
+async function getRunUrl(filename) {
+    const response = await fetch("/api/file_manager.php", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run_url", path: "/" + filename, previewToken: PREVIEWTOKEN })
+    });
+    const data = await response.json();
+    if (data.status !== "success") {
+        throw new Error("Failed to get run URL");
+    }
+    const baseUrl = new URL(FILEPAGEBASEURL, window.location.href);
+    if (!data.isPreview) {
+        return baseUrl.href + USERID + "/" + filename;
+    }
+    PREVIEWTOKEN = data.previewToken;
+    return new URL("../preview/", baseUrl).href + PREVIEWTOKEN + "/" + filename;
+}
+
 async function openInOtherWindow() {
     if (!FILENAME) {
         return;
@@ -461,12 +482,13 @@ async function openInOtherWindow() {
     if (!READONLY) {
         await saveFile(FILENAME, editor.getValue());
     }
+    const url = await getRunUrl(FILENAME);
     console.log(RUNBROWSERTAB);
     if (!RUNBROWSERTAB || RUNBROWSERTAB.closed) {
-        RUNBROWSERTAB = window.open(FILEPAGEBASEURL + USERID + "/" + FILENAME);
+        RUNBROWSERTAB = window.open(url);
     }
     else {
-        RUNBROWSERTAB.location.href = FILEPAGEBASEURL + USERID + "/" + FILENAME;
+        RUNBROWSERTAB.location.href = url;
         RUNBROWSERTAB.focus();
     }
 }
@@ -495,10 +517,7 @@ async function showQRCode() {
     dialog.style.height = "300px";
     dialog.style.overflow = "hidden";
     
-    let url = new URL(window.location.href);
-    console.log(url);
-
-    let qrCode = new QRCode(dialog, new URL(FILEPAGEBASEURL, url).href + USERID + "/" + FILENAME);
+    let qrCode = new QRCode(dialog, await getRunUrl(FILENAME));
     let closeButton = document.createElement("button");
     closeButton.innerHTML = "<i class=\"fa-solid fa-xmark\"></i>";
     closeButton.style.position = "absolute";

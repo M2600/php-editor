@@ -7,6 +7,8 @@ require_once(__DIR__ . '/debug.php');
 
 require_once(__DIR__ . '/includes/app_config.php');
 
+require_once(__DIR__ . '/includes/publish_links.php');
+
 //$iniConf = parse_ini_file("../config.ini");
 //error_log(print_r($iniConf, true));
 
@@ -18,6 +20,8 @@ if(!file_exists($LOG_DIR)){
 }
 
 $FILE_ROOT = $userRoot . "/data/php_editor/sandbox/";
+// 公開中の作品と、実行用の一時URLのリンクを置く場所
+$PUBLIC_LINK_ROOT = $userRoot . "/data/php_editor/public_links/";
 // 履歴(git)の保存先。ユーザープログラムから読み書きできない場所に置く
 $HISTORY_ROOT = $userRoot . "/data/php_editor/history/";
 // ダウンロード用のzipなどを作る場所。/tmp はユーザープログラムから読めるため使わない
@@ -38,6 +42,14 @@ function getUserRoot(){
     $classId      = basename($_SESSION['class_id']       ?? '_system_');
     $userId       = basename($_SESSION['id']);
     return $FILE_ROOT . $classAdminId . '/' . $classId . '/' . $userId . '/';
+}
+
+/**
+ * 公開用のリンクの管理を取得（config.php の publish_by_button が有効でなければ null）
+ */
+function getPublishLinks(): ?PublishLinks {
+    global $FILE_ROOT, $PUBLIC_LINK_ROOT;
+    return PublishLinks::isEnabled() ? new PublishLinks($FILE_ROOT, $PUBLIC_LINK_ROOT, getUserRoot()) : null;
 }
 
 /**
@@ -558,6 +570,7 @@ function renameFile($userPath, $newPath){
             echo json_encode(array("status" => "error", "error" => "Rename failed"));
             exit();
         }
+        getPublishLinks()?->onRenamed($serverPath, $newServerPath);
         return str_replace(getUserRoot(), "", $newServerPath);
     }
     catch(Exception $e){
@@ -577,6 +590,7 @@ function renameDirectory($userPath, $newPath){
             echo json_encode(array("status" => "error", "error" => "Rename failed"));
             exit();
         }
+        getPublishLinks()?->onRenamed($serverPath, $newServerPath);
         return str_replace(getUserRoot(), "", $newServerPath);
     }
     catch(Exception $e){
@@ -632,6 +646,7 @@ function deleteFile($userPath){
             echo json_encode(array("status" => "error", "error" => "Delete failed"));
             exit();
         }
+        getPublishLinks()?->onDeleted($serverPath);
     }
     catch(Exception $e){
         echo json_encode(array("status" => "error", "error" => $e->getMessage()));
@@ -659,6 +674,7 @@ function deleteDirectory($userPath){
             echo json_encode(array("status" => "error", "error" => "Delete failed"));
             exit();
         }
+        getPublishLinks()?->onDeleted($serverPath);
     }
     catch(Exception $e){
         echo json_encode(array("status" => "error", "error" => $e->getMessage()));

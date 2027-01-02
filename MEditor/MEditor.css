@@ -581,6 +581,16 @@ i {
     display: block;
 }
 
+/* 公開中のフォルダ・ファイルの印 */
+.meditor-published-badge {
+    margin-left: .4rem;
+    padding: 0 .25rem;
+    border: 1px solid currentColor;
+    border-radius: 3px;
+    font-size: .7em;
+    vertical-align: middle;
+}
+
 /* 非公開ファイル（実行時アクセス不可）のスタイル */
 .meditor-file-private {
     /*background-color: var(--me-color-safe-file-bg);*/

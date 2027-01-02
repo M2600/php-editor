@@ -20,4 +20,8 @@ return [
 
     // エディタから実行したプログラムを打ち切る秒数（0なら打ち切らない）
     'user_program_timeout' => 0,
+
+    // true にすると、「公開」ボタンを押した作品だけを公開する（docs/PUBLISH_BY_BUTTON.md）
+    // 学生のファイルがあるサーバ側に書く。nginx の設定と同時に切り替える
+    'publish_by_button' => false,
 ];

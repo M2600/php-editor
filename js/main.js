@@ -10,6 +10,7 @@ import { showEditorBanner, showErrorToast, setBannerHost, delayedIndicator, slow
 import { redirectToLogin } from './modules/utils/helpers.js';
 import { ExplorerAutoReload } from './modules/core/explorer-auto-reload.js';
 import { downloadItem } from './modules/core/file-download.js';
+import { getRunUrl, isPublished, isPublishingEnabled, showPublishDialog } from './modules/core/publish.js';
 import { createHistoryPanel } from './modules/core/history-panel.js';
 
 // UI modules
@@ -28,7 +29,7 @@ import {
 } from './modules/ui/dialogs.js';
 
 // Editor modules
-import { aceKeybinds, openFile, pushSaveButton, openInOtherWindow, showQRCode, buildRunUrl } from './modules/editor/ace-editor.js';
+import { aceKeybinds, openFile, pushSaveButton, openInOtherWindow, showQRCode } from './modules/editor/ace-editor.js';
 
 // AI modules
 import { 
@@ -270,7 +271,11 @@ async function executeCurrentFile() {
         // プレビューURLを構築
         const filePath = APP_STATE.CURRENT_FILE.path;
         // GETパラメータはAPI開発モード用の設定なので、Webページモードでは付与しない
-        const previewUrl = `${CONFIG.FILE_PAGE_BASE_URL}${APP_STATE.USER_ID}${filePath}`;
+        const runUrl = await getRunUrl(filePath);
+        if (!runUrl) {
+            return;
+        }
+        const previewUrl = runUrl.url;
 
         // プレビューiframeにURLを設定
         if (APP_STATE.WEB_PREVIEWER) {
@@ -285,9 +290,7 @@ async function executeCurrentFile() {
                 (path, content) => saveFile(
                     path, content, api, APP_STATE.CURRENT_FILE, mConsole, CONFIG.DEBUG, phpSyntaxCheck, editor, APP_STATE
                 ),
-                APP_STATE.RUN_BROWSER_TAB,
-                CONFIG.FILE_PAGE_BASE_URL,
-                APP_STATE.USER_ID,
+                getRunUrl,
             );
 
             console.error("WEB_PREVIEWER not available");
@@ -596,8 +599,7 @@ async function main(){
                 APP_STATE.CURRENT_FILE,
                 (path, content) => saveFile(path, content, api, APP_STATE.CURRENT_FILE, mConsole, CONFIG.DEBUG, phpSyntaxCheck, editor, APP_STATE),
                 editor,
-                CONFIG.FILE_PAGE_BASE_URL,
-                APP_STATE.USER_ID,
+                getRunUrl,
                 mConsole,
                 CONFIG.DEBUG,
                 getParams
@@ -616,11 +618,15 @@ async function main(){
                 console.warn("No file is currently open");
                 return;
             }
-            const url = buildRunUrl(CONFIG.FILE_PAGE_BASE_URL, APP_STATE.USER_ID, APP_STATE.CURRENT_FILE.path);
+            const runUrl = await getRunUrl(APP_STATE.CURRENT_FILE.path);
+            if (!runUrl) {
+                return;
+            }
+            const url = runUrl.url;
             window.logInfo?.("copy_run_url", { source: "user_action", file: APP_STATE.CURRENT_FILE.path });
             try {
                 await navigator.clipboard.writeText(url);
-                mConsole?.print("実行URLをコピーしました: " + url, "info");
+                mConsole?.print((runUrl.isPreview ? "一時URLをコピーしました（最後に実行してから約12時間で開けなくなります）: " : "実行URLをコピーしました: ") + url, "info");
             } catch (err) {
                 console.error("Failed to copy URL:", err);
                 mConsole?.print("実行URLのコピーに失敗しました: " + err.message, "error");
@@ -629,6 +635,22 @@ async function main(){
         "GETパラメータ無しの実行URLをクリップボードにコピーします"
     );
     editorEditor.menu.left.items.push(copyUrlButton);
+
+    // Publish button (サーバの設定で有効な場合だけ表示する)
+    const publishButton = editor.generateButton(
+        editorEditor.menu.left,
+        "公開",
+        (e) => {
+            if (!APP_STATE.CURRENT_FILE) {
+                console.warn("No file is currently open");
+                return;
+            }
+            showPublishDialog(APP_STATE.CURRENT_FILE.path, editor);
+        },
+        "作品を公開する、または公開をやめる"
+    );
+    publishButton.element.style.display = "none";
+    editorEditor.menu.left.items.push(publishButton);
 
     // 初期状態でボタンを無効化
     saveButton.setEnabled(false);
@@ -644,6 +666,9 @@ async function main(){
         qrButton.setEnabled(hasFile);
         copyUrlButton.setEnabled(hasFile);
         consoleRunButton.setEnabled(hasFile);
+        publishButton.setEnabled(hasFile);
+        publishButton.element.style.display = isPublishingEnabled() ? "" : "none";
+        publishButton.element.textContent = hasFile && isPublished(APP_STATE.CURRENT_FILE.path) ? "公開中" : "公開";
     }
 
     // ファイル操作用のボタンを参照として保持

@@ -218,6 +218,49 @@ try {
         echo json_encode(array("status" => "success"));
         exit();
     }
+
+    if($action == "publish" || $action == "unpublish"){
+        if (!canEditFiles()) {
+            http_response_code(403);
+            echo json_encode(array(
+                "status" => "error", 
+                "error" => "Permission denied",
+                "message" => "代理ログイン中は読み取り専用モードのため、公開の設定を変えられません。"
+            ));
+            exit();
+        }
+
+        $links = getPublishLinks();
+        $item = $links?->itemOf(convertUserPath($path));
+        if ($item === null) {
+            throw new Exception("Publishing is disabled or no item is specified");
+        }
+        if ($action == "publish") {
+            $links->publish($item);
+        } else {
+            $links->unpublish($item);
+        }
+        logInfo("Publish state changed", ['action' => $action, 'item' => $item]);
+        echo json_encode(array("status" => "success"));
+        exit();
+    }
+
+    if($action == "run_url"){
+        // 公開中なら公開URL、公開していなければ実行用の一時URLを返す。機能が無効なら今までどおり公開URL
+        $links = getPublishLinks();
+        $item = $links?->itemOf(convertUserPath($path));
+        if ($links === null || ($item !== null && $links->isPublished($item))) {
+            echo json_encode(array("status" => "success", "isPreview" => false));
+            exit();
+        }
+        $token = $params["previewToken"] ?? null;
+        echo json_encode(array(
+            "status" => "success",
+            "isPreview" => true,
+            "previewToken" => $links->issuePreviewToken(is_string($token) ? $token : null)
+        ));
+        exit();
+    }
 } catch (Exception $e) {
     // セキュリティ関連のエラーをログに記録
     logError("File operation failed", [
@@ -244,7 +287,12 @@ if($action == "list"){
 
 if($action == "list-object"){
     $files = fileObject($path);
-    echo json_encode(array("status" => "success", "id" => ($_SESSION['class_admin_id'] ?? '_system_') . '/' . ($_SESSION['class_id'] ?? '_system_') . '/' . $_SESSION["id"], "files" => $files));
+    // 公開中のものの名前（ファイル一覧と同じくHTMLエスケープする）。機能が無効なら null
+    $publishedItems = getPublishLinks()?->publishedItems();
+    if($publishedItems !== null){
+        $publishedItems = array_map(fn($item) => htmlspecialchars($item, ENT_QUOTES), $publishedItems);
+    }
+    echo json_encode(array("status" => "success", "publishedItems" => $publishedItems, "id" => ($_SESSION['class_admin_id'] ?? '_system_') . '/' . ($_SESSION['class_id'] ?? '_system_') . '/' . $_SESSION["id"], "files" => $files));
     exit();
 }
 

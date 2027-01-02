@@ -128,6 +128,7 @@ export const APP_STATE = {
     USER_ID: "user_id",
     CURRENT_FILE: false,
     FILE_LIST: {},
+    PUBLISHED_ITEMS: null,  // 公開中のフォルダ・ファイルの名前。「公開」ボタンの機能が無効なら null
     RUN_BROWSER_TAB: undefined,
     ACE_LIST: [],
     AI_CONFIG: { baseUrl: "", apiKey: "" , userCustomApi: false },

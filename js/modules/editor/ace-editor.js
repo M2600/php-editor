@@ -244,7 +244,7 @@ export async function pushSaveButton(currentFile, saveFile) {
     return await saveFile(currentFile.path, content);
 }
 
-export async function openInOtherWindow(currentFile, saveFile, runBrowserTab, filePageBaseUrl, userId, getParams = {}) {
+export async function openInOtherWindow(currentFile, saveFile, getRunUrl, getParams = {}) {
     if (!currentFile) {
         return;
     }
@@ -252,7 +252,11 @@ export async function openInOtherWindow(currentFile, saveFile, runBrowserTab, fi
         await saveFile(currentFile.path, currentFile.aceObj.editor.getValue());
     }
     
-    let url = buildRunUrl(filePageBaseUrl, userId, currentFile.path);
+    const runUrl = await getRunUrl(currentFile.path);
+    if (!runUrl) {
+        return;
+    }
+    let url = runUrl.url;
     
     // GETパラメータをクエリ文字列として追加
     if (getParams && Object.keys(getParams).length > 0) {
@@ -286,7 +290,13 @@ export function buildRunUrl(filePageBaseUrl, userId, path) {
     return url;
 }
 
-export async function showQRCode(currentFile, saveFile, editor, filePageBaseUrl, userId, mConsole, DEBUG, getParams = {}) {
+// 公開していない作品を実行するための一時URL (/user-programs/ と同じ階層の /preview/ の下) を組み立てる
+export function buildPreviewUrl(filePageBaseUrl, previewToken, path) {
+    const baseUrl = new URL(filePageBaseUrl, window.location.origin);
+    return new URL('../preview/', baseUrl).href + previewToken + path;
+}
+
+export async function showQRCode(currentFile, saveFile, editor, getRunUrl, mConsole, DEBUG, getParams = {}) {
     if (!currentFile) {
         return;
     }
@@ -294,7 +304,11 @@ export async function showQRCode(currentFile, saveFile, editor, filePageBaseUrl,
         await saveFile(currentFile.path, currentFile.aceObj.editor.getValue());
         mConsole.print("File saved: " + currentFile.path, "success");
     }
-    let url = buildRunUrl(filePageBaseUrl, userId, currentFile.path);
+    const runUrl = await getRunUrl(currentFile.path);
+    if (!runUrl) {
+        return;
+    }
+    let url = runUrl.url;
 
     // GETパラメータをクエリ文字列として追加
     if (getParams && Object.keys(getParams).length > 0) {
@@ -318,10 +332,19 @@ export async function showQRCode(currentFile, saveFile, editor, filePageBaseUrl,
     }
     // Create a popup window
     let contents = document.createElement("div");
-    contents.style.display = "flex";
 
     // Create QR code
-    let qrCode = new QRCode(contents, url);
+    let qrCodeArea = document.createElement("div");
+    qrCodeArea.style.display = "flex";
+    contents.appendChild(qrCodeArea);
+    let qrCode = new QRCode(qrCodeArea, url);
+    if (runUrl.isPreview) {
+        let note = document.createElement("p");
+        note.style.margin = ".5rem 0 0";
+        note.style.maxWidth = "256px";
+        note.textContent = "動作確認用の一時URLです。最後に実行してから約12時間で開けなくなります。";
+        contents.appendChild(note);
+    }
     let popupWindow = editor.popupWindow(windowName, contents);
     return popupWindow;
 }
